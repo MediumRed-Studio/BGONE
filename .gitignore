@@ -1,2 +1,9 @@
-
 *.rdb
+.qa/
+.agents/
+.agent/
+.claude/
+.codex/
+AGENTS.md
+CLAUDE.md
+GEMINI.md
