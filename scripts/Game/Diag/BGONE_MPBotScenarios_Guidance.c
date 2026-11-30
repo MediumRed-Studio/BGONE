@@ -1133,18 +1133,21 @@ class BGONE_BotBeat_DisruptAndVerifyVisSelfDestruct : BGONE_BotBeat
 
 //------------------------------------------------------------------------------------------------
 //! Scenario 4 (PLOS): aims down clear corridor, holds PLOS lock while panning +8 deg/s right and
-//! +2 deg/s up for 1.6s, verifies client yawChange/pitchChange in degrees/sec, then fires.
+//! +3.5 deg/s up for 1.6s, verifies client yawChange/pitchChange in degrees/sec, then fires.
 class BGONE_BotBeat_PlosTrackPanAndFire : BGONE_BotBeat
 {
+	protected static const int ADS_SETTLE_MS = 800;
 	protected static const int PAN_DURATION_MS = 1600;
 	protected static const float PAN_YAW_RATE_DEG_S = 8.0;
-	protected static const float PAN_PITCH_RATE_DEG_S = 2.0;
+	protected static const float PAN_PITCH_RATE_DEG_S = 3.5;
 	protected static const int SERVER_POLL_MS = 200;
 
 	protected int m_iPhase;
+	protected int m_iAdsReadyStartMs;
 	protected int m_iPanStartMs;
 	protected float m_fBaseYaw;
 	protected float m_fBasePitch;
+	protected float m_fSettledPitch;
 	protected bool m_bTriggerPulled;
 	protected int m_iPendingSeq;
 	protected int m_iLastQueryMs;
@@ -1161,9 +1164,11 @@ class BGONE_BotBeat_PlosTrackPanAndFire : BGONE_BotBeat
 	override void OnStart(BGONE_BotRun run)
 	{
 		m_iPhase = 0;
+		m_iAdsReadyStartMs = -1;
 		m_iPanStartMs = -1;
 		m_fBaseYaw = BGONE_GuidanceBotContext.s_vCorridorDir.ToYaw();
 		m_fBasePitch = 6.0;
+		m_fSettledPitch = m_fBasePitch;
 		m_bTriggerPulled = false;
 		m_iPendingSeq = 0;
 		m_iLastQueryMs = -1000;
@@ -1205,19 +1210,29 @@ class BGONE_BotBeat_PlosTrackPanAndFire : BGONE_BotBeat
 			ctrl.SetWeaponRaised(true);
 			ctrl.SetWeaponADS(true);
 			ctrl.SetWeaponADSInput(true);
-			BGONE_GuidanceBotHelper.DriveCharacterAimAngles(ch, ctrl, m_fBaseYaw, m_fBasePitch, 1.5, yawErr, pitchErr);
+			BGONE_GuidanceBotHelper.DriveCharacterAimAngles(ch, ctrl, m_fBaseYaw, m_fBasePitch, 1.0, yawErr, pitchErr);
 
-			if (ctrl.IsWeaponADS() && Math.AbsFloat(yawErr) <= 4.0 && Math.AbsFloat(pitchErr) <= 4.0)
+			if (ctrl.IsWeaponADS() && Math.AbsFloat(yawErr) <= 2.0 && Math.AbsFloat(pitchErr) <= 1.5)
 			{
-				launcher.SetLockInputState(true);
-				m_iPanStartMs = elapsedMs;
-				m_iPhase = 1;
+				if (m_iAdsReadyStartMs < 0)
+					m_iAdsReadyStartMs = elapsedMs;
+				else if (elapsedMs - m_iAdsReadyStartMs >= ADS_SETTLE_MS)
+				{
+					m_fSettledPitch = m_fBasePitch - pitchErr;
+					launcher.SetLockInputState(true);
+					m_iPanStartMs = elapsedMs;
+					m_iPhase = 1;
+				}
+			}
+			else
+			{
+				m_iAdsReadyStartMs = -1;
 			}
 
 			return EBGONE_BotBeatState.RUNNING;
 		}
 
-		// Phase 1: steadily pan yaw (+8 deg/s) and pitch (+2 deg/s) while holding PLOS lock.
+		// Phase 1: steadily pan yaw (+8 deg/s) and pitch (+3.5 deg/s) while holding PLOS lock.
 		if (m_iPhase == 1)
 		{
 			ctrl.SetWeaponRaised(true);
@@ -1226,7 +1241,7 @@ class BGONE_BotBeat_PlosTrackPanAndFire : BGONE_BotBeat
 
 			float panSec = (elapsedMs - m_iPanStartMs) * 0.001;
 			float curYaw = m_fBaseYaw + PAN_YAW_RATE_DEG_S * panSec;
-			float curPitch = m_fBasePitch + PAN_PITCH_RATE_DEG_S * panSec;
+			float curPitch = m_fSettledPitch + PAN_PITCH_RATE_DEG_S * panSec;
 			BGONE_GuidanceBotHelper.DriveCharacterAimAngles(ch, ctrl, curYaw, curPitch, 0.3, yawErr, pitchErr);
 
 			if (elapsedMs - m_iPanStartMs < PAN_DURATION_MS)
@@ -1234,6 +1249,8 @@ class BGONE_BotBeat_PlosTrackPanAndFire : BGONE_BotBeat
 
 			if (!plosLock.HasInitialSample())
 			{
+				BGONE_BotInput.Release("CharacterAimUp");
+				BGONE_BotInput.Release("CharacterAimDown");
 				m_sDetail = "PLOS HasInitialSample() still false after 1.6s tracking pan";
 				return EBGONE_BotBeatState.FAIL;
 			}
@@ -1245,12 +1262,16 @@ class BGONE_BotBeat_PlosTrackPanAndFire : BGONE_BotBeat
 
 			if (cliYawChg <= 1.5)
 			{
+				BGONE_BotInput.Release("CharacterAimUp");
+				BGONE_BotInput.Release("CharacterAimDown");
 				m_sDetail = string.Format("PLOS client yawChange too small (%1 deg/s <= 1.5)", cliYawChg);
 				return EBGONE_BotBeatState.FAIL;
 			}
 
 			if (cliPitchChg <= 0.3)
 			{
+				BGONE_BotInput.Release("CharacterAimUp");
+				BGONE_BotInput.Release("CharacterAimDown");
 				m_sDetail = string.Format("PLOS client pitchChange too small (%1 deg/s <= 0.3; sin(pitch) regression?)", cliPitchChg);
 				return EBGONE_BotBeatState.FAIL;
 			}
@@ -1279,7 +1300,7 @@ class BGONE_BotBeat_PlosTrackPanAndFire : BGONE_BotBeat
 			BGONE_GuidanceBotHelper.DriveCharacterAimAngles(
 				ch, ctrl,
 				m_fBaseYaw + PAN_YAW_RATE_DEG_S * endPanSec,
-				m_fBasePitch + PAN_PITCH_RATE_DEG_S * endPanSec,
+				m_fSettledPitch + PAN_PITCH_RATE_DEG_S * endPanSec,
 				1.0, yawErr, pitchErr);
 			ctrl.SetWeaponRaised(true);
 			ctrl.SetWeaponADS(true);
@@ -1311,6 +1332,8 @@ class BGONE_BotBeat_PlosTrackPanAndFire : BGONE_BotBeat
 				ctrl.SetWeaponADSInput(false);
 				ctrl.SetWeaponADS(false);
 				BGONE_BotInput.Release("CharacterFire");
+				BGONE_BotInput.Release("CharacterAimUp");
+				BGONE_BotInput.Release("CharacterAimDown");
 				m_sDetail = string.Format(
 					"PLOS tracked pan (cliYaw=%1 cliPitch=%2) and launched (%3)",
 					BGONE_GuidanceBotContext.s_fClientPlosYawChange,
@@ -1339,6 +1362,8 @@ class BGONE_BotBeat_PlosTrackPanAndFire : BGONE_BotBeat
 			ctrl.SetWeaponADS(false);
 		}
 		BGONE_BotInput.Release("CharacterFire");
+		BGONE_BotInput.Release("CharacterAimUp");
+		BGONE_BotInput.Release("CharacterAimDown");
 
 		return string.Format("PLOS track/pan/fire timed out (phase=%1 trigger=%2 srv=%3)", m_iPhase, m_bTriggerPulled, m_sLastDetail);
 	}
@@ -1449,10 +1474,12 @@ class BGONE_BotBeat_VerifyPlosFlight : BGONE_BotBeat
 //! then pitches down to impact terrain cleanly (det == 1).
 class BGONE_BotBeat_SaclosFireSteerAndVerify : BGONE_BotBeat
 {
+	protected static const int ADS_SETTLE_MS = 800;
 	protected static const int POLL_MS = 150;
 	protected static const float STEER_RIGHT_DEG = 15.0;
 
 	protected int m_iPhase;
+	protected int m_iAdsReadyStartMs;
 	protected float m_fLaunchYaw;
 	protected float m_fLaunchPitch;
 	protected float m_fPeakLatDisp;
@@ -1474,6 +1501,7 @@ class BGONE_BotBeat_SaclosFireSteerAndVerify : BGONE_BotBeat
 	override void OnStart(BGONE_BotRun run)
 	{
 		m_iPhase = 0;
+		m_iAdsReadyStartMs = -1;
 		m_fLaunchYaw = BGONE_GuidanceBotContext.s_vCorridorDir.ToYaw();
 		m_fLaunchPitch = 6.0;
 		m_fPeakLatDisp = -999.0;
@@ -1506,10 +1534,19 @@ class BGONE_BotBeat_SaclosFireSteerAndVerify : BGONE_BotBeat
 			ctrl.SetWeaponRaised(true);
 			ctrl.SetWeaponADS(true);
 			ctrl.SetWeaponADSInput(true);
-			BGONE_GuidanceBotHelper.DriveCharacterAimAngles(ch, ctrl, m_fLaunchYaw, m_fLaunchPitch, 1.5, yawErr, pitchErr);
+			BGONE_GuidanceBotHelper.DriveCharacterAimAngles(ch, ctrl, m_fLaunchYaw, m_fLaunchPitch, 1.0, yawErr, pitchErr);
 
-			if (ctrl.IsWeaponADS() && Math.AbsFloat(yawErr) <= 4.0 && Math.AbsFloat(pitchErr) <= 4.0)
-				m_iPhase = 1;
+			if (ctrl.IsWeaponADS() && Math.AbsFloat(yawErr) <= 2.0 && Math.AbsFloat(pitchErr) <= 2.0)
+			{
+				if (m_iAdsReadyStartMs < 0)
+					m_iAdsReadyStartMs = elapsedMs;
+				else if (elapsedMs - m_iAdsReadyStartMs >= ADS_SETTLE_MS)
+					m_iPhase = 1;
+			}
+			else
+			{
+				m_iAdsReadyStartMs = -1;
+			}
 
 			return EBGONE_BotBeatState.RUNNING;
 		}
@@ -1605,6 +1642,8 @@ class BGONE_BotBeat_SaclosFireSteerAndVerify : BGONE_BotBeat
 					ctrl.SetWeaponADSInput(false);
 					ctrl.SetWeaponADS(false);
 					BGONE_BotInput.Release("CharacterFire");
+					BGONE_BotInput.Release("CharacterAimUp");
+					BGONE_BotInput.Release("CharacterAimDown");
 
 					if (m_fPeakLatDisp <= 15.0)
 					{
@@ -1645,6 +1684,8 @@ class BGONE_BotBeat_SaclosFireSteerAndVerify : BGONE_BotBeat
 			ctrl.SetWeaponADS(false);
 		}
 		BGONE_BotInput.Release("CharacterFire");
+		BGONE_BotInput.Release("CharacterAimUp");
+		BGONE_BotInput.Release("CharacterAimDown");
 
 		return string.Format(
 			"SACLOS steer verification timed out (phase=%1 peakLat=%2 flight=%3 dist=%4 last=%5)",
