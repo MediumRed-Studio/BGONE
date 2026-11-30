@@ -1136,7 +1136,7 @@ class BGONE_BotBeat_DisruptAndVerifyVisSelfDestruct : BGONE_BotBeat
 //! +3.5 deg/s up for 1.6s, verifies client yawChange/pitchChange in degrees/sec, then fires.
 class BGONE_BotBeat_PlosTrackPanAndFire : BGONE_BotBeat
 {
-	protected static const int ADS_SETTLE_MS = 800;
+	protected static const int ADS_SETTLE_MS = 1000;
 	protected static const int PAN_DURATION_MS = 1600;
 	protected static const float PAN_YAW_RATE_DEG_S = 8.0;
 	protected static const float PAN_PITCH_RATE_DEG_S = 3.5;
@@ -1148,6 +1148,8 @@ class BGONE_BotBeat_PlosTrackPanAndFire : BGONE_BotBeat
 	protected float m_fBaseYaw;
 	protected float m_fBasePitch;
 	protected float m_fSettledPitch;
+	protected float m_fLastYawErr;
+	protected float m_fLastPitchErr;
 	protected bool m_bTriggerPulled;
 	protected int m_iPendingSeq;
 	protected int m_iLastQueryMs;
@@ -1169,6 +1171,8 @@ class BGONE_BotBeat_PlosTrackPanAndFire : BGONE_BotBeat
 		m_fBaseYaw = BGONE_GuidanceBotContext.s_vCorridorDir.ToYaw();
 		m_fBasePitch = 6.0;
 		m_fSettledPitch = m_fBasePitch;
+		m_fLastYawErr = 999.0;
+		m_fLastPitchErr = 999.0;
 		m_bTriggerPulled = false;
 		m_iPendingSeq = 0;
 		m_iLastQueryMs = -1000;
@@ -1210,23 +1214,28 @@ class BGONE_BotBeat_PlosTrackPanAndFire : BGONE_BotBeat
 			ctrl.SetWeaponRaised(true);
 			ctrl.SetWeaponADS(true);
 			ctrl.SetWeaponADSInput(true);
-			BGONE_GuidanceBotHelper.DriveCharacterAimAngles(ch, ctrl, m_fBaseYaw, m_fBasePitch, 1.0, yawErr, pitchErr);
+			BGONE_GuidanceBotHelper.DriveCharacterAimAngles(ch, ctrl, m_fBaseYaw, m_fBasePitch, 1.5, yawErr, pitchErr);
+			m_fLastYawErr = yawErr;
+			m_fLastPitchErr = pitchErr;
 
-			if (ctrl.IsWeaponADS() && Math.AbsFloat(yawErr) <= 2.0 && Math.AbsFloat(pitchErr) <= 1.5)
+			if (m_iAdsReadyStartMs < 0)
 			{
-				if (m_iAdsReadyStartMs < 0)
+				if (ctrl.IsWeaponADS() && Math.AbsFloat(yawErr) <= 4.0 && Math.AbsFloat(pitchErr) <= 4.0)
 					m_iAdsReadyStartMs = elapsedMs;
-				else if (elapsedMs - m_iAdsReadyStartMs >= ADS_SETTLE_MS)
-				{
-					m_fSettledPitch = m_fBasePitch - pitchErr;
-					launcher.SetLockInputState(true);
-					m_iPanStartMs = elapsedMs;
-					m_iPhase = 1;
-				}
 			}
-			else
+			else if (!ctrl.IsWeaponADS() || Math.AbsFloat(yawErr) > 8.0 || Math.AbsFloat(pitchErr) > 8.0)
 			{
 				m_iAdsReadyStartMs = -1;
+			}
+			else if (elapsedMs - m_iAdsReadyStartMs >= ADS_SETTLE_MS)
+			{
+				m_fSettledPitch = m_fBasePitch - pitchErr;
+				run.LogTelemetry(string.Format(
+					"plos_ads_settled=1 ms=%1 yawErr=%2 pitchErr=%3 settledPitch=%4",
+					elapsedMs, yawErr, pitchErr, m_fSettledPitch));
+				launcher.SetLockInputState(true);
+				m_iPanStartMs = elapsedMs;
+				m_iPhase = 1;
 			}
 
 			return EBGONE_BotBeatState.RUNNING;
@@ -1365,7 +1374,9 @@ class BGONE_BotBeat_PlosTrackPanAndFire : BGONE_BotBeat
 		BGONE_BotInput.Release("CharacterAimUp");
 		BGONE_BotInput.Release("CharacterAimDown");
 
-		return string.Format("PLOS track/pan/fire timed out (phase=%1 trigger=%2 srv=%3)", m_iPhase, m_bTriggerPulled, m_sLastDetail);
+		return string.Format(
+			"PLOS track/pan/fire timed out (phase=%1 trigger=%2 yawErr=%3 pitchErr=%4 srv=%5)",
+			m_iPhase, m_bTriggerPulled, m_fLastYawErr, m_fLastPitchErr, m_sLastDetail);
 	}
 }
 
@@ -1474,7 +1485,7 @@ class BGONE_BotBeat_VerifyPlosFlight : BGONE_BotBeat
 //! then pitches down to impact terrain cleanly (det == 1).
 class BGONE_BotBeat_SaclosFireSteerAndVerify : BGONE_BotBeat
 {
-	protected static const int ADS_SETTLE_MS = 800;
+	protected static const int ADS_SETTLE_MS = 1000;
 	protected static const int POLL_MS = 150;
 	protected static const float STEER_RIGHT_DEG = 15.0;
 
@@ -1482,6 +1493,8 @@ class BGONE_BotBeat_SaclosFireSteerAndVerify : BGONE_BotBeat
 	protected int m_iAdsReadyStartMs;
 	protected float m_fLaunchYaw;
 	protected float m_fLaunchPitch;
+	protected float m_fLastYawErr;
+	protected float m_fLastPitchErr;
 	protected float m_fPeakLatDisp;
 	protected float m_fPeakFlightTime;
 	protected float m_fPeakTravelDist;
@@ -1504,6 +1517,8 @@ class BGONE_BotBeat_SaclosFireSteerAndVerify : BGONE_BotBeat
 		m_iAdsReadyStartMs = -1;
 		m_fLaunchYaw = BGONE_GuidanceBotContext.s_vCorridorDir.ToYaw();
 		m_fLaunchPitch = 6.0;
+		m_fLastYawErr = 999.0;
+		m_fLastPitchErr = 999.0;
 		m_fPeakLatDisp = -999.0;
 		m_fPeakFlightTime = 0.0;
 		m_fPeakTravelDist = 0.0;
@@ -1534,18 +1549,25 @@ class BGONE_BotBeat_SaclosFireSteerAndVerify : BGONE_BotBeat
 			ctrl.SetWeaponRaised(true);
 			ctrl.SetWeaponADS(true);
 			ctrl.SetWeaponADSInput(true);
-			BGONE_GuidanceBotHelper.DriveCharacterAimAngles(ch, ctrl, m_fLaunchYaw, m_fLaunchPitch, 1.0, yawErr, pitchErr);
+			BGONE_GuidanceBotHelper.DriveCharacterAimAngles(ch, ctrl, m_fLaunchYaw, m_fLaunchPitch, 1.5, yawErr, pitchErr);
+			m_fLastYawErr = yawErr;
+			m_fLastPitchErr = pitchErr;
 
-			if (ctrl.IsWeaponADS() && Math.AbsFloat(yawErr) <= 2.0 && Math.AbsFloat(pitchErr) <= 2.0)
+			if (m_iAdsReadyStartMs < 0)
 			{
-				if (m_iAdsReadyStartMs < 0)
+				if (ctrl.IsWeaponADS() && Math.AbsFloat(yawErr) <= 4.0 && Math.AbsFloat(pitchErr) <= 4.0)
 					m_iAdsReadyStartMs = elapsedMs;
-				else if (elapsedMs - m_iAdsReadyStartMs >= ADS_SETTLE_MS)
-					m_iPhase = 1;
 			}
-			else
+			else if (!ctrl.IsWeaponADS() || Math.AbsFloat(yawErr) > 8.0 || Math.AbsFloat(pitchErr) > 8.0)
 			{
 				m_iAdsReadyStartMs = -1;
+			}
+			else if (elapsedMs - m_iAdsReadyStartMs >= ADS_SETTLE_MS)
+			{
+				run.LogTelemetry(string.Format(
+					"saclos_ads_settled=1 ms=%1 yawErr=%2 pitchErr=%3",
+					elapsedMs, yawErr, pitchErr));
+				m_iPhase = 1;
 			}
 
 			return EBGONE_BotBeatState.RUNNING;
@@ -1688,8 +1710,8 @@ class BGONE_BotBeat_SaclosFireSteerAndVerify : BGONE_BotBeat
 		BGONE_BotInput.Release("CharacterAimDown");
 
 		return string.Format(
-			"SACLOS steer verification timed out (phase=%1 peakLat=%2 flight=%3 dist=%4 last=%5)",
-			m_iPhase, m_fPeakLatDisp, m_fPeakFlightTime, m_fPeakTravelDist, m_sLastDetail);
+			"SACLOS steer verification timed out (phase=%1 yawErr=%2 pitchErr=%3 peakLat=%4 flight=%5 dist=%6 last=%7)",
+			m_iPhase, m_fLastYawErr, m_fLastPitchErr, m_fPeakLatDisp, m_fPeakFlightTime, m_fPeakTravelDist, m_sLastDetail);
 	}
 }
 
