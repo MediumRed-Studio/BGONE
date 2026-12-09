@@ -312,6 +312,7 @@ for ($ci = 1; $ci -le $Clients; $ci++) {
         Start            = $null
         Record           = ($Record -and (@($RecordClients) -contains $ci))
         Capture          = $null
+        CaptureRestarts  = 0
         RecordStatus     = 'not requested'
         Held             = $false
     })
@@ -654,18 +655,6 @@ try {
         }
         foreach ($c in $clientRecs) {
             if ($c.Held) { continue }
-            if ($c.Record -and ($null -eq $c.Capture) -and ($c.RecordStatus -eq 'not requested')) {
-                $hwnd = Find-QaProcessWindow -Pids $c.Pids
-                if ($hwnd -ne 0) {
-                    $c.Capture = Start-QaCapture -Hwnd $hwnd -RawPath (Join-Path $ctx.RunDir ('client' + $c.Index + '.raw.mkv'))
-                    if ($c.Capture) {
-                        $c.RecordStatus = 'recording'
-                        Write-QaInfo ('Client ' + $c.Index + ' recording started (window ' + $c.Capture.Size + ')')
-                    } else {
-                        $c.RecordStatus = 'ffmpeg unavailable'
-                    }
-                }
-            }
             if ($null -eq $c.Log) { $c.Log = Find-MpConsoleLog -ProfileDir $c.Profile }
             if (-not $c.Log) { continue }
             if ($null -eq $c.ConnectedLine) {
@@ -680,6 +669,44 @@ try {
                         $botStartedAt = Get-Date
                         Write-QaInfo ('Scenario window starts now: ' + $ScenarioTimeoutSec + 's (load took ' + [int]($botStartedAt - $cStart).TotalSeconds + 's)')
                     }
+                }
+            }
+            # Start recording only once the bot has connected: the world load stalls rendering for
+            # 110-185 s, which makes ffmpeg gfxcapture hit the WGC callback timeout and exit early.
+            if ($c.Record -and ($null -eq $c.Capture) -and ($c.RecordStatus -eq 'not requested') -and ($null -ne $c.BotConnectedLine)) {
+                $hwnd = Find-QaProcessWindow -Pids $c.Pids
+                if ($hwnd -ne 0) {
+                    $c.Capture = Start-QaCapture -Hwnd $hwnd -RawPath (Join-Path $ctx.RunDir ('client' + $c.Index + '.raw.mkv'))
+                    if ($c.Capture) {
+                        $c.RecordStatus = 'recording'
+                        Write-QaInfo ('Client ' + $c.Index + ' recording started (window ' + $c.Capture.Size + ')')
+                    } else {
+                        $c.RecordStatus = 'ffmpeg unavailable'
+                    }
+                }
+            }
+            # ffmpeg can still die mid-run (stall, window resize, driver reset): recover the capture.
+            if ($c.Record -and ($null -ne $c.Capture) -and ($null -eq $c.VerdictLine) -and ($c.RecordStatus -ne 'capture exited early') -and $c.Capture.Process.HasExited) {
+                $deadWarn = Stop-QaCapture -Capture $c.Capture
+                if ($c.CaptureRestarts -lt 3) {
+                    $c.CaptureRestarts++
+                    Write-QaWarn ('Client ' + $c.Index + ' ffmpeg exited early (restart ' + $c.CaptureRestarts + '/3): ' + $deadWarn)
+                    $c.Capture = $null
+                    $hwnd = Find-QaProcessWindow -Pids $c.Pids
+                    if ($hwnd -ne 0) {
+                        $c.Capture = Start-QaCapture -Hwnd $hwnd -RawPath (Join-Path $ctx.RunDir ('client' + $c.Index + '.raw.mkv'))
+                        if ($c.Capture) {
+                            $c.RecordStatus = 'recording'
+                            Write-QaInfo ('Client ' + $c.Index + ' recording restarted (window ' + $c.Capture.Size + ')')
+                        } else {
+                            $c.RecordStatus = 'ffmpeg unavailable'
+                        }
+                    } else {
+                        $c.RecordStatus = 'not requested'
+                    }
+                } else {
+                    Write-QaWarn ('Client ' + $c.Index + ' ffmpeg exited early after ' + $c.CaptureRestarts + ' restarts; giving up on capture: ' + $deadWarn)
+                    $c.RecordStatus = 'capture exited early'
                 }
             }
             if ($null -eq $c.VerdictLine) {
@@ -994,7 +1021,10 @@ $runOutcomeWord = 'failed'
 if ($outcomeCode -eq $codes.Clean) { $runOutcomeWord = 'passed' }
 foreach ($c in $clientRecs) {
     if ($null -eq $c.Capture) {
-        if ($c.Record -and $c.RecordStatus -eq 'not requested') { $c.RecordStatus = 'no client window appeared' }
+        if ($c.Record -and $c.RecordStatus -eq 'not requested') {
+            if ($null -eq $c.BotConnectedLine) { $c.RecordStatus = 'bot never connected (capture not started)' }
+            else { $c.RecordStatus = 'no client window appeared' }
+        }
         continue
     }
     try {

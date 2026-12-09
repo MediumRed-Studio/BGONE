@@ -69,6 +69,7 @@ $libDir = Join-Path $PSScriptRoot 'lib'
 . (Join-Path $libDir 'QaProcess.ps1')
 . (Join-Path $libDir 'QaMemory.ps1')
 . (Join-Path $libDir 'QaSweep.ps1')
+. (Join-Path $libDir 'QaCapture.ps1')
 . (Join-Path $libDir 'QaSelfTest.ps1')
 
 $codes = Get-QaExitCodes
