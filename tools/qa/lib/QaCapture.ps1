@@ -58,11 +58,12 @@ function Start-QaCapture {
     }
 
     $source = 'gfxcapture=hwnd=' + $Hwnd + ':max_framerate=' + $Fps + ':capture_cursor=0,hwdownload,format=bgra'
+    # .raw.mkv is a short-lived capture buffer re-encoded after teardown, so -preset ultrafast -threads 2 keeps CPU free for multi-client game engines.
     $ffArgs = @('-hide_banner', '-loglevel', 'warning', '-y',
         '-f', 'lavfi', '-i', $source,
         '-t', [string]$MaxSec,
         '-vf', "scale=-2:'min(720,ih)'",
-        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', '-crf', '24', '-pix_fmt', 'yuv420p',
         $RawPath)
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -217,7 +218,7 @@ function Test-QaValidMp4 {
         if ($line -match '^width=(?<v>\d+)$') { $width = [int]$Matches['v'] }
         elseif ($line -match '^height=(?<v>\d+)$') { $height = [int]$Matches['v'] }
         elseif ($line -match '^nb_frames=(?<v>\d+)$') { $frames = [int]$Matches['v'] }
-        elseif ($line -match '^duration=(?<v>[0-9]+\.[0-9]+)$') { [void]$durations.Add([double]$Matches['v']) }
+        elseif ($line -match '^duration=(?<v>[0-9]+(?:\.[0-9]+)?)$') { [void]$durations.Add([double]$Matches['v']) }
     }
 
     # The stream section is printed before the format section: prefer the stream duration.
@@ -361,7 +362,7 @@ function Complete-QaCapture {
             $rawText = Invoke-QaFfprobeLine -ProbePath $probe -Arguments @('-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', $Capture.RawPath)
             foreach ($rawLine in $rawText) {
                 $rawValue = ([string]$rawLine).Trim()
-                if ($rawValue -match '^[0-9]+\.[0-9]+$') { $rawDur = [double]$rawValue; break }
+                if ($rawValue -match '^[0-9]+(?:\.[0-9]+)?$') { $rawDur = [double]$rawValue; break }
             }
             if (($rawDur -gt 0) -and ($trim -ge ($rawDur - 0.5))) {
                 $stderrText = $Capture.Stderr.ToString().Trim()
