@@ -6,9 +6,13 @@ class BGONE_GuidedMissileComponentClass : ScriptComponentClass
 class BGONE_GuidedMissileComponent : ScriptComponent
 {
 	static const float SYNC_INTERVAL_SEC = 0.05;
-	static const float PROXY_SNAP_DISTANCE_SQ = 4.0;
+	// Hard-snap only on genuine desyncs. A single 33 ms frame of tick-phase/UDP jitter at 150-198 m/s
+	// is 5.0-6.6 m, so anything tighter than that turns routine 20 Hz updates into SetOrigin teleports
+	// (which break RocketTraceEffectComponent trails) instead of letting dead-reckoning converge.
+	static const float PROXY_SNAP_DISTANCE_SQ = 225.0;
 	static const float PROXY_CORRECTION_GAIN = 6.0;
-	static const float PROXY_MAX_CORRECTION_SPEED = 45.0;
+	// Sized so errors up to the 15.0 m snap threshold converge smoothly in ~0.25 s.
+	static const float PROXY_MAX_CORRECTION_SPEED = 65.0;
 	static const float PROXY_MAX_EXTRAPOLATION_SEC = 0.25;
 	static const int LOCAL_COPY_CLEANUP_DELAY_MS = 20;
 
@@ -55,6 +59,8 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 	protected vector m_vSyncedPos = vector.Zero;
 	protected vector m_vSyncedVel = vector.Zero;
 	protected float m_fProxySyncAge = 0.0;
+	// Server flight time of the last accepted sync; guards against out-of-order unreliable RPCs.
+	protected float m_fLastSyncedFlightTime = -1.0;
 	protected int m_iProxyFrameTicks = 0;
 	protected int m_iSyncReceiveCount = 0;
 	protected float m_fLastSyncErrorMeters = 0.0;
@@ -622,7 +628,7 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 			m_bSentInitialSync = true;
 			m_fSyncAccumulator = 0.0;
 			m_iSyncSendCount = m_iSyncSendCount + 1;
-			Rpc(RpcDo_SyncFlight, m_eOwner.GetOrigin(), velocity);
+			Rpc(RpcDo_SyncFlight, m_eOwner.GetOrigin(), velocity, m_fFlightTime);
 		}
 
 		UpdateStaticTelemetry();
@@ -698,7 +704,7 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 
 	//------------------------------------------------------------------------------------------------
 	[RplRpc(RplChannel.Unreliable, RplRcver.Broadcast)]
-	protected void RpcDo_SyncFlight(vector position, vector velocity)
+	protected void RpcDo_SyncFlight(vector position, vector velocity, float serverFlightTime)
 	{
 		if (!m_eOwner)
 			ResolveOwnerComponents(GetOwner());
@@ -707,6 +713,11 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 			return;
 
 		if (m_RplComponent && !m_RplComponent.IsProxy())
+			return;
+
+		// Unreliable RPCs can arrive late or out of order; never let an older server state
+		// overwrite a newer one and teleport the proxy missile backward.
+		if (m_bHasProxySync && serverFlightTime <= m_fLastSyncedFlightTime)
 			return;
 
 		bool isFirstSync = !m_bHasProxySync;
@@ -760,6 +771,7 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 		m_vSyncedPos = position;
 		m_vSyncedVel = velocity;
 		m_fProxySyncAge = 0.0;
+		m_fLastSyncedFlightTime = serverFlightTime;
 		m_bHasProxySync = true;
 		m_fLastSpeed = velocity.Length();
 		m_vLastKnownOrigin = m_eOwner.GetOrigin();

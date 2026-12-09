@@ -22,6 +22,8 @@ class BGONE_BotBeat
 	string m_sName;
 	int m_iTimeoutMs;
 	bool m_bIsSetup;
+	//! Opt out of the inter-beat -bgoneBotPace dwell so video pacing never delays a time-critical follow-up beat.
+	bool m_bNoPaceAfter;
 	string m_sDetail;
 	string m_sFailSay;
 
@@ -453,7 +455,7 @@ class BGONE_BotRun
 				"BGONE_MPBOT | BEAT | %1 | %2 | PASS | %3", m_iBeatIndex + 1, beat.m_sName, beat.m_sDetail), LogLevel.NORMAL);
 			m_iBeatIndex = m_iBeatIndex + 1;
 			m_bBeatStarted = false;
-			if (!beat.m_bIsSetup)
+			if (!beat.m_bIsSetup && !beat.m_bNoPaceAfter)
 				m_iDwellUntil = now + m_iPaceMs;
 
 			return;
