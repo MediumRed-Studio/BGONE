@@ -121,6 +121,34 @@ function Invoke-QaSelfTest {
     $wScen = Get-QaMpWindowState -LaunchTime $now.AddSeconds(-400) -BotStartedAt $now.AddSeconds(-60) -LoadTimeoutSec 360 -ScenarioTimeoutSec 180 -Now $now
     Assert-QaTrue -Condition ($wScen.Phase -eq 'scenario' -and (-not $wScen.Expired)) -What 'MP scenario timeout counts from bot start'
 
+    Write-QaStep 'Self-test: MP capture output validation'
+    $missingPath = Join-Path $env:TEMP ('bgone-qa-missing-' + [guid]::NewGuid().ToString('N') + '.mp4')
+    $missingRes = Test-QaValidMp4 -Path $missingPath
+    Assert-QaTrue -Condition (-not $missingRes.Ok) -What 'missing mp4 path rejected'
+
+    $tinyPath = Join-Path $env:TEMP ('bgone-qa-tiny-' + [guid]::NewGuid().ToString('N') + '.mp4')
+    $bigPath  = Join-Path $env:TEMP ('bgone-qa-big-'  + [guid]::NewGuid().ToString('N') + '.mp4')
+    try {
+        [System.IO.File]::WriteAllBytes($tinyPath, (New-Object byte[] 261))
+        $tinyRes = Test-QaValidMp4 -Path $tinyPath
+        Assert-QaTrue -Condition (-not $tinyRes.Ok) -What '261-byte mp4 rejected'
+        Assert-QaTrue -Condition ($tinyRes.Reason -like '*empty or truncated*') -What '261-byte mp4 reason says empty or truncated'
+
+        [System.IO.File]::WriteAllBytes($bigPath, (New-Object byte[] 8192))
+        $bigRes = Test-QaValidMp4 -Path $bigPath -FfprobePath ''
+        Assert-QaTrue -Condition $bigRes.Ok -What '8192-byte mp4 accepted when ffprobe is bypassed'
+    } finally {
+        Remove-Item -LiteralPath $tinyPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $bigPath -Force -ErrorAction SilentlyContinue
+    }
+
+    $playTime = Get-Date
+    $playEvents = @([pscustomobject]@{ Kind = 'play'; Time = $playTime; Order = 1 })
+    $trimBefore = Get-QaTrimSeconds -Events $playEvents -CaptureStart $playTime.AddSeconds(-5)
+    Assert-QaEqual -Expected 2 -Actual ([math]::Round($trimBefore, 1)) -What 'trim is 2.0s when capture started 5s before PLAY'
+    $trimAfter = Get-QaTrimSeconds -Events $playEvents -CaptureStart $playTime.AddSeconds(2)
+    Assert-QaEqual -Expected 0 -Actual $trimAfter -What 'trim is 0 when capture restarted 2s after PLAY'
+
     Write-Host ''
     Write-Host ('Self-test summary: ' + $script:QaTestPassed + ' passed, ' + $script:QaTestFailed + ' failed.')
     if ($script:QaTestFailed -gt 0) { return 1 }

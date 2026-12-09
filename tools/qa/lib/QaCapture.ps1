@@ -58,11 +58,12 @@ function Start-QaCapture {
     }
 
     $source = 'gfxcapture=hwnd=' + $Hwnd + ':max_framerate=' + $Fps + ':capture_cursor=0,hwdownload,format=bgra'
+    # .raw.mkv is a short-lived capture buffer re-encoded after teardown, so -preset ultrafast -threads 2 keeps CPU free for multi-client game engines.
     $ffArgs = @('-hide_banner', '-loglevel', 'warning', '-y',
         '-f', 'lavfi', '-i', $source,
         '-t', [string]$MaxSec,
         '-vf', "scale=-2:'min(720,ih)'",
-        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', '-crf', '24', '-pix_fmt', 'yuv420p',
         $RawPath)
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -162,6 +163,75 @@ function Get-QaTrimSeconds {
         if ($e.Kind -eq 'play') { return [math]::Max(0, ($e.Time - $CaptureStart).TotalSeconds - 3.0) }
     }
     return 0
+}
+
+# Runs ffprobe and returns its stdout lines. Native stderr plus $ErrorActionPreference='Stop'
+# raises a terminating NativeCommandError for exactly the corrupt files we want to inspect, so
+# stderr is always swallowed and a failed probe yields no lines instead of throwing.
+function Invoke-QaFfprobeLine {
+    param([Parameter(Mandatory)] [string]$ProbePath, [Parameter(Mandatory)] [string[]]$Arguments)
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        return @(& $ProbePath @Arguments 2>$null)
+    } catch {
+        return @()
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+# Returns whether an encoded MP4 actually has a decodable video stream.
+# Pure/no side effects: unit-testable offline. Pass -FfprobePath '' to bypass ffprobe.
+function Test-QaValidMp4 {
+    param(
+        [Parameter(Mandatory)] [string]$Path,
+        [string]$FfprobePath = $null,
+        [int]$MinBytes = 4096
+    )
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'file missing'; Bytes = [int64]0; DurationSec = -1.0 }
+    }
+    $bytes = [int64](Get-Item -LiteralPath $Path).Length
+    if ($bytes -lt $MinBytes) {
+        return [pscustomobject]@{ Ok = $false; Reason = ('empty or truncated mp4 (' + $bytes + ' bytes)'); Bytes = $bytes; DurationSec = -1.0 }
+    }
+
+    $probe = $null
+    if ($PSBoundParameters.ContainsKey('FfprobePath')) { $probe = $FfprobePath }
+    else { $probe = Get-QaFfprobePath }
+    if ([string]::IsNullOrWhiteSpace($probe)) {
+        return [pscustomobject]@{ Ok = $true; Reason = 'ok (unprobed)'; Bytes = $bytes; DurationSec = -1.0 }
+    }
+    if (-not (Test-Path -LiteralPath $probe)) {
+        return [pscustomobject]@{ Ok = $true; Reason = 'ok (unprobed)'; Bytes = $bytes; DurationSec = -1.0 }
+    }
+
+    $probeArgs = @('-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,nb_frames,duration', '-show_entries', 'format=duration', '-of', 'default=nw=1', $Path)
+    $probeOut = Invoke-QaFfprobeLine -ProbePath $probe -Arguments $probeArgs
+    $width = 0
+    $height = 0
+    $frames = 0
+    $durations = New-Object System.Collections.ArrayList
+    foreach ($raw in $probeOut) {
+        $line = ([string]$raw).Trim()
+        if ($line -match '^width=(?<v>\d+)$') { $width = [int]$Matches['v'] }
+        elseif ($line -match '^height=(?<v>\d+)$') { $height = [int]$Matches['v'] }
+        elseif ($line -match '^nb_frames=(?<v>\d+)$') { $frames = [int]$Matches['v'] }
+        elseif ($line -match '^duration=(?<v>[0-9]+(?:\.[0-9]+)?)$') { [void]$durations.Add([double]$Matches['v']) }
+    }
+
+    # The stream section is printed before the format section: prefer the stream duration.
+    $dur = -1.0
+    if ($durations.Count -gt 0) {
+        $dur = [double]$durations[0]
+        if (($dur -le 0) -and ($durations.Count -gt 1)) { $dur = [double]$durations[$durations.Count - 1] }
+    }
+
+    if ((($width -le 0) -or ($height -le 0)) -or (($dur -le 0) -and ($frames -le 0))) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'no decodable video frames'; Bytes = $bytes; DurationSec = 0.0 }
+    }
+    return [pscustomobject]@{ Ok = $true; Reason = 'ok'; Bytes = $bytes; DurationSec = $dur }
 }
 
 function Limit-QaText {
@@ -283,8 +353,41 @@ function Complete-QaCapture {
             $vf = ('subtitles=' + $srtName + ":force_style='" + $style + "'")
         }
         $cleanName = $BaseName + '.clean.mp4'
+
+        # A WGC capture that died during world load leaves a raw file far shorter than the trim.
+        # Encoding it would seek past EOF and produce an empty mp4, so refuse early.
+        $probe = Get-QaFfprobePath
+        if ($probe -and (Test-Path -LiteralPath $probe)) {
+            $rawDur = -1.0
+            $rawText = Invoke-QaFfprobeLine -ProbePath $probe -Arguments @('-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', $Capture.RawPath)
+            foreach ($rawLine in $rawText) {
+                $rawValue = ([string]$rawLine).Trim()
+                if ($rawValue -match '^[0-9]+(?:\.[0-9]+)?$') { $rawDur = [double]$rawValue; break }
+            }
+            if (($rawDur -gt 0) -and ($trim -ge ($rawDur - 0.5))) {
+                $stderrText = $Capture.Stderr.ToString().Trim()
+                Remove-Item -LiteralPath $Capture.RawPath -Force -ErrorAction SilentlyContinue
+                $early = 'capture ended early (' + [math]::Round($rawDur, 1).ToString($inv) + 's raw < ' + [int]$trim + 's trim'
+                if ($stderrText) { $early += '; ' + $stderrText }
+                return ($early + ')')
+            }
+        }
+
         & $ffmpeg -hide_banner -loglevel error -y -ss $trim.ToString($inv) -i $rawName -vf $vf -c:v libx264 -preset veryfast -crf 26 -pix_fmt yuv420p -movflags +faststart $mp4Name -vf null -c:v libx264 -preset veryfast -crf 26 -pix_fmt yuv420p -movflags +faststart $cleanName
         if ($LASTEXITCODE -ne 0) { return ('encode failed (ffmpeg exit ' + $LASTEXITCODE + ')') }
+
+        $health = Test-QaValidMp4 -Path (Join-Path $OutDir $mp4Name)
+        if (-not $health.Ok) {
+            # Never hand a 261-byte body to New-QaSideBySide (and never keep a corrupt video).
+            Remove-Item -LiteralPath (Join-Path $OutDir $mp4Name) -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath (Join-Path $OutDir $cleanName) -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath (Join-Path $OutDir ($BaseName + '.body.mp4')) -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $Capture.RawPath -Force -ErrorAction SilentlyContinue
+            $stderrText = $Capture.Stderr.ToString().Trim()
+            $empty = 'encode produced empty video (' + $health.Reason
+            if ($stderrText) { $empty += '; ' + $stderrText }
+            return ($empty + ')')
+        }
 
         if ($KeepBody) { Copy-Item -LiteralPath (Join-Path $OutDir $mp4Name) -Destination (Join-Path $OutDir ($BaseName + '.body.mp4')) -Force }
 
@@ -305,16 +408,26 @@ function Complete-QaCapture {
             New-Item -ItemType Directory -Path $tmp | Out-Null
             Copy-Item -LiteralPath (Join-Path $env:WINDIR 'Fonts\arial.ttf') -Destination (Join-Path $tmp 'font.ttf')
             $k = 0
+            $extracted = 0
             foreach ($f in $frames) {
                 $k++
                 $labelFile = $tmp + '/label' + $k.ToString('00') + '.txt'
                 [System.IO.File]::WriteAllText((Join-Path $OutDir $labelFile), $f.Label, (New-Object System.Text.UTF8Encoding($false)))
                 $at = ([math]::Max(0, $f.End + $trim - 0.3)).ToString($inv)
                 $draw = 'scale=640:-2,drawtext=fontfile=' + $tmp + '/font.ttf:textfile=' + $labelFile + ':x=8:y=8:fontsize=20:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=6'
-                & $ffmpeg -hide_banner -loglevel error -y -ss $at -i $rawName -frames:v 1 -update 1 -vf $draw ($tmp + '/f' + $k.ToString('00') + '.png')
+                $tryPath = Join-Path $OutDir ($tmp + '/try.png')
+                & $ffmpeg -hide_banner -loglevel error -y -ss $at -i $rawName -frames:v 1 -update 1 -vf $draw $tryPath
+                # A seek past the trimmed end yields no frame: only tile frames we really got,
+                # so f01.png..fNN.png stay contiguous for the tile filter.
+                if ((Test-Path -LiteralPath $tryPath) -and ((Get-Item -LiteralPath $tryPath).Length -gt 0)) {
+                    $extracted++
+                    Move-Item -LiteralPath $tryPath -Destination (Join-Path $OutDir ($tmp + '/f' + $extracted.ToString('00') + '.png')) -Force
+                }
             }
-            $rows = [math]::Ceiling($frames.Count / 3)
-            & $ffmpeg -hide_banner -loglevel error -y -framerate 1 -i ($tmp + '/f%02d.png') -vf ('tile=3x' + $rows + ':padding=4:color=black') -frames:v 1 -update 1 ($BaseName + '.contact.png')
+            if ($extracted -gt 0) {
+                $rows = [math]::Ceiling($extracted / 3)
+                & $ffmpeg -hide_banner -loglevel error -y -framerate 1 -i ($tmp + '/f%02d.png') -vf ('tile=3x' + $rows + ':padding=4:color=black') -frames:v 1 -update 1 ($BaseName + '.contact.png')
+            }
             Remove-Item -Recurse -Force $tmp
         }
     } finally {
@@ -323,7 +436,11 @@ function Complete-QaCapture {
 
     Remove-Item -LiteralPath $Capture.RawPath -Force -ErrorAction SilentlyContinue
     $seconds = 0
-    if ($Capture.StopTime) { $seconds = [int]($Capture.StopTime - $Capture.StartTime).TotalSeconds - [int]$trim }
+    if ($health.DurationSec -gt 0) {
+        $seconds = [int][math]::Round($health.DurationSec)
+    } else {
+        $seconds = [math]::Max(0, [int]($Capture.StopTime - $Capture.StartTime).TotalSeconds - [int]$trim)
+    }
     return ('recorded ' + $seconds + ' s of a ' + $Capture.Size + ' window (cut ' + [int]$trim + ' s of loading), ' + @($cues).Count + ' result(s)')
 }
 
