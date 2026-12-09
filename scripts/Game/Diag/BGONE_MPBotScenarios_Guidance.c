@@ -2309,7 +2309,11 @@ modded class SCR_PlayerController : PlayerController
 			run.Add(new BGONE_BotBeat_GuidanceSyncBarrier("wait_observer_ready", 90000));
 			run.Add(new BGONE_BotBeat_SelectAttackProfile("select_top_for_airspace", 1, 10000));
 			run.Add(new BGONE_BotBeat_AimAndLockVisTarget("aim_and_lock_btr", false, 20000));
-			run.Add(new BGONE_BotBeat_FireGuidedLauncher("fire_vis_occlusion", false, 15000));
+			BGONE_BotBeat_FireGuidedLauncher fireBeat = new BGONE_BotBeat_FireGuidedLauncher("fire_vis_occlusion", false, 15000);
+			// Mid-flight target disruption must start immediately after launch, or -bgoneBotPace pushes it
+			// past impact and the 3 s m_fNoTargetDestructTime self-destruct never expires before the hit.
+			fireBeat.m_bNoPaceAfter = true;
+			run.Add(fireBeat);
 			run.Add(new BGONE_BotBeat_DisruptAndVerifyVisSelfDestruct("disrupt_and_verify_sd", 25000));
 			return run;
 		}
