@@ -1,0 +1,38 @@
+GenericEntity : "{6CD34D6526429EEC}Prefabs/Props/Furniture/BarTable_01.et" {
+ components {
+  RplComponent "{5624A88DC2D9928D}" {
+   Enabled 1
+  }
+ }
+ coords 10.5 1 237
+ angleY 135
+}
+GenericEntity : "{6CD34D6526429EEC}Prefabs/Props/Furniture/BarTable_01.et" {
+ components {
+  RplComponent "{5624A88DC2D9928D}" {
+   Enabled 1
+  }
+ }
+ coords 12.2 1 238.7
+ angleY 135
+}
+GenericEntity : "{6CD34D6526429EEC}Prefabs/Props/Furniture/BarTable_01.et" {
+ components {
+  RplComponent "{5624A88DC2D9928D}" {
+   Enabled 1
+  }
+ }
+ coords 13.9 1 240.4
+ angleY 135
+}
+Turret BGONE_RangeTurret : "{6F4B9A21C8E3D074}Prefabs/QA/BGONE_QA_TurretVehicle.et" {
+ coords 16.5 1 242.5
+ angleY 135
+}
+Vehicle BGONE_RangeArtillery : "{62A47E1B8C3D9F04}Prefabs/QA/BGONE_QA_ArtilleryVehicle.et" {
+ coords 6 1 230
+ angleY 135
+}
+GenericEntity BGONE_RangeManager : "{63B19A40E2F17C03}Prefabs/Range/BGONE_RangeManager.et" {
+ coords 10 1 240
+}

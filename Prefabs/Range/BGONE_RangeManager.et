@@ -1,0 +1,7 @@
+GenericEntity {
+ ID "63B19A40E2F17C22"
+ components {
+  BGONE_RangeManagerComponent "{63B19A40E2F17C12}" {
+  }
+ }
+}

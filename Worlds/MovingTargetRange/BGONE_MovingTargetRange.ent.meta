@@ -1,0 +1,17 @@
+MetaFileClass {
+ Name "{63B19A40E2F17C02}Worlds/MovingTargetRange/BGONE_MovingTargetRange.ent"
+ Configurations {
+  ENTResourceClass PC {
+  }
+  ENTResourceClass XBOX_ONE : PC {
+  }
+  ENTResourceClass XBOX_SERIES : PC {
+  }
+  ENTResourceClass PS4 : PC {
+  }
+  ENTResourceClass PS5 : PC {
+  }
+  ENTResourceClass HEADLESS : PC {
+  }
+ }
+}
