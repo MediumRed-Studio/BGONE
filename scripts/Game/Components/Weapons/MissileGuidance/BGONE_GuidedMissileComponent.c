@@ -568,13 +568,6 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 			}
 		}
 
-		// Use last target position if seeker lost track of target.
-		// SACLOS intentionally uses vector.Zero to continue straight ahead rather than turning back.
-		if (m_eCurrentTargetData.targetPosition != vector.Zero)
-			m_vLastTargetPosition = m_eCurrentTargetData.targetPosition;
-		else if (!isSaclosSeeker && m_vLastTargetPosition != vector.Zero)
-			m_eCurrentTargetData.targetPosition = m_vLastTargetPosition;
-
 		if (m_eCurrentTargetData.detonated > 0)
 		{
 			DetonateServer(m_eCurrentTargetData.detonated == 2);
@@ -586,11 +579,23 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 		if (!m_eAttackProfileComponents || profileIdx < 0 || profileIdx >= m_eAttackProfileComponents.Count() || !m_eAttackProfileComponents[profileIdx])
 			return;
 
+		BGONE_AttackProfile_TOP topProfile = BGONE_AttackProfile_TOP.Cast(m_eAttackProfileComponents[profileIdx]);
+		bool isTopLofting = (topProfile && topProfile.IsLofting());
+
+		// Use last target position if seeker lost track of target, except:
+		//  - SACLOS intentionally uses vector.Zero to continue straight ahead rather than turning back.
+		//  - TOP attack while still lofting (launch/climb/coast) must not initiate a blind terminal dive
+		//    onto empty ground; keep flying safe climb/cruise so the seeker can either reacquire or
+		//    self-destruct cleanly via m_fNoTargetDestructTime.
+		if (m_eCurrentTargetData.targetPosition != vector.Zero)
+			m_vLastTargetPosition = m_eCurrentTargetData.targetPosition;
+		else if (!isSaclosSeeker && !isTopLofting && m_vLastTargetPosition != vector.Zero)
+			m_eCurrentTargetData.targetPosition = m_vLastTargetPosition;
+
 		m_eCurrentTargetData = m_eAttackProfileComponents[profileIdx].ProcessFrame(m_eCurrentTargetData, m_fFlightTime);
 		if (!m_eCurrentTargetData)
 			return;
 
-		BGONE_AttackProfile_TOP topProfile = BGONE_AttackProfile_TOP.Cast(m_eAttackProfileComponents[profileIdx]);
 		if (topProfile && topProfile.GetCurrentStage() > m_iPeakAttackStage)
 			m_iPeakAttackStage = topProfile.GetCurrentStage();
 
@@ -611,7 +616,17 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 		{
 			vector engineTargetPos = m_eCurrentTargetData.targetPosition;
 			if (engineTargetPos == vector.Zero)
-				engineTargetPos = currentOrigin + ResolveForwardDirection() * 10.0;
+			{
+				vector flyDir = ResolveForwardDirection();
+				// If a TOP-attack missile loses track while lofting before pitch-up completed, hold
+				// a gentle nose-up attitude so it does not lawn-dart into the ground before self-destruct.
+				if (isTopLofting && flyDir[1] < 0.15)
+				{
+					flyDir[1] = 0.15;
+					flyDir.Normalize();
+				}
+				engineTargetPos = currentOrigin + flyDir * 10.0;
+			}
 
 			if (m_eMissileEngineComponent.ProcessFrame(m_eOwner, engineTargetPos, m_fFlightTime, timeSlice))
 			{

@@ -11,7 +11,7 @@ Projectile : "{C0BDA86B5AA5648C}Prefabs/Weapons/Core/Ammo_Rocket_Base.et" {
     }
    }
    m_eMissileEngineComponent BGONE_MissileEngine_Base "{61D528451DA6BC2C}" {
-    m_fInitialSpeed 35
+    m_fInitialSpeed 150
     m_fTimeToLive 30
    }
   }
@@ -59,7 +59,7 @@ Projectile : "{C0BDA86B5AA5648C}Prefabs/Weapons/Core/Ammo_Rocket_Base.et" {
    Object "{5FAE8C23FD72D6DA}Assets/Weapons/Magazines/M72/Rocket_M72.xob"
   }
   MissileMoveComponent "{0EF36690881261EF}" {
-   InitSpeed 35
+   InitSpeed 150
    Mass 0.99
    TimeToLive 32
    ProjectileEffects {
