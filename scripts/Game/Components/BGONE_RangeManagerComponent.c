@@ -23,6 +23,8 @@ class BGONE_RangeTargetSlot
 	float m_fRespawnAtMs;
 	// World time (ms) when this moving target was first seen flipped, -1 when upright.
 	float m_fFlippedSinceMs = -1.0;
+	// Previous hull queued for deletion; respawn waits until this wreck is gone.
+	IEntity m_ePendingWreck;
 }
 
 class BGONE_RangeLauncherSlot
@@ -37,6 +39,12 @@ class BGONE_RangeWreckRecord
 {
 	IEntity m_eWreck;
 	float m_fDeleteAtMs;
+}
+
+class BGONE_RangeDroppedLauncherRecord
+{
+	IEntity m_eLauncher;
+	float m_fDroppedSinceMs = -1.0;
 }
 
 [ComponentEditorProps(category: "GameScripted/Range/BGONE", description: "Server-authoritative controller for the BGONE Moving Target Range")]
@@ -62,6 +70,10 @@ class BGONE_RangeManagerComponent : ScriptComponent
 	// hull once it has stayed flipped for this long.
 	static const float FLIPPED_RECOVERY_MS = 5000.0;
 	static const float FLIPPED_UP_DOT = 0.35;
+	// Loose (detached) launchers are deleted after this long on the ground:
+	// spent tubes sooner, still-loaded launchers later.
+	static const float DROPPED_SPENT_CLEANUP_MS = 15000.0;
+	static const float DROPPED_LOADED_CLEANUP_MS = 60000.0;
 
 	// Spawning --------------------------------------------------------------------------------
 	static const float TARGET_SPAWN_HEIGHT = 0.15;
@@ -75,6 +87,7 @@ class BGONE_RangeManagerComponent : ScriptComponent
 	protected ref array<ref BGONE_RangeTargetSlot> m_aTargets;
 	protected ref array<ref BGONE_RangeLauncherSlot> m_aLaunchers;
 	protected ref array<ref BGONE_RangeWreckRecord> m_aWrecks;
+	protected ref array<ref BGONE_RangeDroppedLauncherRecord> m_aDroppedLaunchers;
 	protected bool m_bLoggedSpawnFailure;
 
 	//------------------------------------------------------------------------------------------------
@@ -94,6 +107,7 @@ class BGONE_RangeManagerComponent : ScriptComponent
 		BuildTargetSlots();
 		BuildLauncherSlots();
 		m_aWrecks = new array<ref BGONE_RangeWreckRecord>();
+		m_aDroppedLaunchers = new array<ref BGONE_RangeDroppedLauncherRecord>();
 
 		ScriptCallQueue queue = GetGame().GetCallqueue();
 		if (queue)
@@ -206,6 +220,7 @@ class BGONE_RangeManagerComponent : ScriptComponent
 		ProcessWrecks(nowMs);
 		ProcessTargets(nowMs);
 		ProcessLaunchers();
+		ProcessDroppedLaunchers(nowMs);
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -231,6 +246,8 @@ class BGONE_RangeManagerComponent : ScriptComponent
 			RplComponent rpl = RplComponent.Cast(wreck.FindComponent(RplComponent));
 			if (rpl)
 				RplComponent.DeleteRplEntity(wreck, false);
+			else
+				SCR_EntityHelper.DeleteEntityAndChildren(wreck);
 		}
 	}
 
@@ -244,6 +261,16 @@ class BGONE_RangeManagerComponent : ScriptComponent
 
 			if (!slot.m_eTarget)
 			{
+				if (slot.m_ePendingWreck && slot.m_ePendingWreck.IsDeleted())
+					slot.m_ePendingWreck = null;
+
+				// Wait for this lane's own wreck to be deleted (12 s) before
+				// respawning, so the fresh hull never drives into it. The
+				// respawn time stays based on kill time, so once the wreck
+				// clears the lane respawns without an extra dead gap.
+				if (slot.m_ePendingWreck)
+					continue;
+
 				if (nowMs < slot.m_fRespawnAtMs)
 					continue;
 
@@ -273,6 +300,7 @@ class BGONE_RangeManagerComponent : ScriptComponent
 						if (nowMs - slot.m_fFlippedSinceMs >= FLIPPED_RECOVERY_MS)
 						{
 							QueueWreck(slot.m_eTarget, nowMs);
+							slot.m_ePendingWreck = slot.m_eTarget;
 							slot.m_eTarget = null;
 							slot.m_fRespawnAtMs = nowMs + RESPAWN_DELAY_MS;
 							slot.m_fFlippedSinceMs = -1.0;
@@ -289,6 +317,7 @@ class BGONE_RangeManagerComponent : ScriptComponent
 			}
 
 			QueueWreck(slot.m_eTarget, nowMs);
+			slot.m_ePendingWreck = slot.m_eTarget;
 			slot.m_eTarget = null;
 			slot.m_fRespawnAtMs = nowMs + RESPAWN_DELAY_MS;
 		}
@@ -336,8 +365,111 @@ class BGONE_RangeManagerComponent : ScriptComponent
 					continue;
 			}
 
+			// The previous launcher is being detached from this slot (picked up,
+			// knocked away, or gone): track it for dropped-launcher cleanup.
+			if (slot.m_eLauncher && !slot.m_eLauncher.IsDeleted())
+				TrackDetachedLauncher(slot.m_eLauncher);
+
 			slot.m_eLauncher = SpawnRangeEntity(slot.m_sPrefab, slot.m_vTablePos, slot.m_fYaw, LAUNCHER_SPAWN_HEIGHT);
 		}
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected void TrackDetachedLauncher(IEntity launcher)
+	{
+		if (!launcher || launcher.IsDeleted())
+			return;
+
+		if (!m_aDroppedLaunchers)
+			m_aDroppedLaunchers = new array<ref BGONE_RangeDroppedLauncherRecord>();
+
+		foreach (BGONE_RangeDroppedLauncherRecord record : m_aDroppedLaunchers)
+		{
+			if (record && record.m_eLauncher == launcher)
+				return;
+		}
+
+		BGONE_RangeDroppedLauncherRecord newRecord = new BGONE_RangeDroppedLauncherRecord();
+		newRecord.m_eLauncher = launcher;
+		newRecord.m_fDroppedSinceMs = -1.0;
+		m_aDroppedLaunchers.Insert(newRecord);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Delete launchers abandoned loose on the ground (spent tubes sooner than
+	//! loaded ones). A held/carried launcher (parented) is never deleted.
+	protected void ProcessDroppedLaunchers(float nowMs)
+	{
+		if (!m_aDroppedLaunchers)
+			return;
+
+		for (int i = m_aDroppedLaunchers.Count() - 1; i >= 0; i--)
+		{
+			BGONE_RangeDroppedLauncherRecord record = m_aDroppedLaunchers[i];
+			if (!record || !record.m_eLauncher || record.m_eLauncher.IsDeleted())
+			{
+				m_aDroppedLaunchers.RemoveOrdered(i);
+				continue;
+			}
+
+			IEntity launcher = record.m_eLauncher;
+
+			// Held or carried by a player (or mounted): never delete, restart the clock.
+			if (launcher.GetParent() != null)
+			{
+				record.m_fDroppedSinceMs = -1.0;
+				continue;
+			}
+
+			// Defensive guard: still assigned to a table slot, not dropped.
+			bool bAssigned = false;
+			foreach (BGONE_RangeLauncherSlot slot : m_aLaunchers)
+			{
+				if (slot.m_eLauncher == launcher)
+					bAssigned = true;
+			}
+
+			if (bAssigned)
+			{
+				m_aDroppedLaunchers.RemoveOrdered(i);
+				continue;
+			}
+
+			if (record.m_fDroppedSinceMs < 0.0)
+				record.m_fDroppedSinceMs = nowMs;
+
+			float timeoutMs = DROPPED_LOADED_CLEANUP_MS;
+			if (IsLauncherSpent(launcher))
+				timeoutMs = DROPPED_SPENT_CLEANUP_MS;
+
+			if (nowMs - record.m_fDroppedSinceMs >= timeoutMs)
+			{
+				m_aDroppedLaunchers.RemoveOrdered(i);
+
+				RplComponent rpl = RplComponent.Cast(launcher.FindComponent(RplComponent));
+				if (rpl)
+					RplComponent.DeleteRplEntity(launcher, false);
+				else
+					SCR_EntityHelper.DeleteEntityAndChildren(launcher);
+			}
+		}
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected bool IsLauncherSpent(IEntity launcher)
+	{
+		if (!launcher)
+			return false;
+
+		BaseWeaponComponent weapon = BaseWeaponComponent.Cast(launcher.FindComponent(BaseWeaponComponent));
+		if (!weapon)
+			return false;
+
+		BaseMuzzleComponent muzzle = weapon.GetCurrentMuzzle();
+		if (!muzzle)
+			return false;
+
+		return !muzzle.IsCurrentBarrelChambered() && muzzle.GetAmmoCount() <= 0;
 	}
 
 	//------------------------------------------------------------------------------------------------

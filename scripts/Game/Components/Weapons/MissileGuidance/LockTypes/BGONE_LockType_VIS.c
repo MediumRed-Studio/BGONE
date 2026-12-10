@@ -289,7 +289,9 @@ class BGONE_LockType_VIS : BGONE_LockType_Base
 		m_TraceParam.Start = from;
 		m_TraceParam.End = to;
 		m_TraceParam.LayerMask = EPhysicsLayerDefs.Projectile;
-		m_TraceParam.Flags = TraceFlags.ANY_CONTACT | TraceFlags.WORLD | TraceFlags.ENTS;
+		// Without ANY_CONTACT TraceMove returns the nearest hit; ANY_CONTACT can hit a
+		// vehicle behind an intervening wall/hill instead of the nearest obstruction.
+		m_TraceParam.Flags = TraceFlags.WORLD | TraceFlags.ENTS;
 		m_TraceParam.Exclude = null;
 		m_TraceParam.ExcludeArray = m_aTraceExclude;
 		m_TraceParam.TraceEnt = null;
@@ -324,7 +326,13 @@ class BGONE_LockType_VIS : BGONE_LockType_Base
 			{
 				bool typeAllowed = (!m_eUnitTypesToLock || m_eUnitTypesToLock.IsEmpty() || m_eUnitTypesToLock.Contains(perceivableComp.GetUnitType()));
 				if (typeAllowed && BGONE_TargetData.ResolveEntityRplId(cur).IsValid())
+				{
+					DamageManagerComponent damageMgr = DamageManagerComponent.Cast(cur.FindComponent(DamageManagerComponent));
+					if (damageMgr && damageMgr.GetState() == EDamageState.DESTROYED)
+						return null;
+
 					return cur;
+				}
 			}
 
 			cur = cur.GetParent();
@@ -336,6 +344,20 @@ class BGONE_LockType_VIS : BGONE_LockType_Base
 	//------------------------------------------------------------------------------------------------
 	override BGONE_TargetData GetCurrentTargetData()
 	{
+		if (!m_cTargetDataVIS)
+			m_cTargetDataVIS = new BGONE_TargetData();
+
+		// Unguided fire (never locked, or fired mid-acquisition): always refresh the aim
+		// point from the launcher's current aim so DIR flies straight and TOP lofts toward
+		// a real point without reusing an old shot's point if m_bKeepLockAfterFired is set.
+		if (!m_cTargetDataVIS.targetRplId.IsValid())
+		{
+			m_cTargetDataVIS.targetPosition = vector.Zero;
+			array<vector> dirAndPos = GetAimDirAndPosOfLauncher(m_eLauncher);
+			if (dirAndPos && dirAndPos.Count() >= 2 && dirAndPos[0].LengthSq() > 0.0001)
+				m_cTargetDataVIS.targetPosition = dirAndPos[1] + dirAndPos[0].Normalized() * (float)m_iMaxLockOnRange;
+		}
+
 		// Launcher fired
 		if (!m_bKeepLockAfterFired)
 		{
@@ -398,6 +420,8 @@ class BGONE_LockType_VIS : BGONE_LockType_Base
 	//------------------------------------------------------------------------------------------------
 	override protected void LockLost()
 	{
+		TerminateLockOnAudio();
+
 		if (m_wDisplay)
 		{
 			m_wDisplay.RemoveFromHierarchy();
