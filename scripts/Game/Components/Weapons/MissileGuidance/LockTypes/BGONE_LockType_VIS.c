@@ -347,12 +347,12 @@ class BGONE_LockType_VIS : BGONE_LockType_Base
 		if (!m_cTargetDataVIS)
 			m_cTargetDataVIS = new BGONE_TargetData();
 
-		// Unguided fire (never locked, or fired mid-acquisition): seed the aim point
-		// along the launcher's current aim so DIR flies straight and TOP lofts toward
-		// a real point instead of a zero target. The VIS seeker returns early while
-		// targetRplId is invalid, preserving this seeded position.
-		if (!m_cTargetDataVIS.targetRplId.IsValid() && m_cTargetDataVIS.targetPosition == vector.Zero)
+		// Unguided fire (never locked, or fired mid-acquisition): always refresh the aim
+		// point from the launcher's current aim so DIR flies straight and TOP lofts toward
+		// a real point without reusing an old shot's point if m_bKeepLockAfterFired is set.
+		if (!m_cTargetDataVIS.targetRplId.IsValid())
 		{
+			m_cTargetDataVIS.targetPosition = vector.Zero;
 			array<vector> dirAndPos = GetAimDirAndPosOfLauncher(m_eLauncher);
 			if (dirAndPos && dirAndPos.Count() >= 2 && dirAndPos[0].LengthSq() > 0.0001)
 				m_cTargetDataVIS.targetPosition = dirAndPos[1] + dirAndPos[0].Normalized() * (float)m_iMaxLockOnRange;

@@ -20,6 +20,7 @@ class BGONE_SeekerType_VIS : BGONE_SeekerType_Base
 	protected ref array<IEntity> m_aTraceExclude;
 	protected int m_iSeekerLostCount = 0;
 	protected bool m_bSelfDestructed = false;
+	protected vector m_vFallbackTargetPos = vector.Zero;
 
 	//------------------------------------------------------------------------------------------------
 	override void InitSeeker(Projectile projectile, BGONE_TargetData targetData)
@@ -30,6 +31,10 @@ class BGONE_SeekerType_VIS : BGONE_SeekerType_Base
 		m_fTargetLastSeenTime = 0.0;
 		m_iSeekerLostCount = 0;
 		m_bSelfDestructed = false;
+		if (targetData)
+			m_vFallbackTargetPos = targetData.targetPosition;
+		else
+			m_vFallbackTargetPos = vector.Zero;
 
 		if (m_eProjectile)
 		{
@@ -105,7 +110,12 @@ class BGONE_SeekerType_VIS : BGONE_SeekerType_Base
 		}
 
 		if (!targetData.targetRplId.IsValid())
+		{
+			// Restore the initial unguided aim point every frame so attack profiles like TOP
+			// (which offset targetPosition in-place) cannot accumulate height across frames.
+			targetData.targetPosition = m_vFallbackTargetPos;
 			return targetData;
+		}
 
 		if (!m_eProjectile)
 			return targetData;

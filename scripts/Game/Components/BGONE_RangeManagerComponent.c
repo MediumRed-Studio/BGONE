@@ -246,6 +246,8 @@ class BGONE_RangeManagerComponent : ScriptComponent
 			RplComponent rpl = RplComponent.Cast(wreck.FindComponent(RplComponent));
 			if (rpl)
 				RplComponent.DeleteRplEntity(wreck, false);
+			else
+				SCR_EntityHelper.DeleteEntityAndChildren(wreck);
 		}
 	}
 
