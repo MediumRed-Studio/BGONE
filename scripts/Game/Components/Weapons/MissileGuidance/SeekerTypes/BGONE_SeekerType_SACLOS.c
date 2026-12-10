@@ -5,7 +5,7 @@ class BGONE_SeekerType_SACLOS : BGONE_SeekerType_Base
 	[Attribute("5.6", UIWidgets.Slider, "How Many Seconds Until The Missile Self Destructs.","0 30 0.1", category: "BGONE")]
 	protected float m_fTimeToLive;
 
-	[Attribute("60", UIWidgets.Slider, "Degrees The Seeker Can See.","0 360 1", category: "BGONE")]
+	[Attribute("60", UIWidgets.Slider, "Seeker half-angle cone in degrees (0-180) around the sight line the missile must stay inside.","0 180 1", category: "BGONE")]
 	protected float m_fSeekerAngle;
 
 	protected float m_fDistanceFromLaunch;
@@ -111,7 +111,9 @@ class BGONE_SeekerType_SACLOS : BGONE_SeekerType_Base
 				float dotProd = Math.Clamp(vector.Dot(aimDir, directionNormal), -1.0, 1.0);
 
 				bool losToProjectile = TraceLOS(aimPos, m_fProjectilePos, shooter, turret);
-				if (dotProd < Math.Cos(m_fSeekerAngle * Math.DEG2RAD) || !losToProjectile)
+				// Half-angle in degrees; clamp before Math.Cos so invalid data cannot invert the cone.
+				float seekerAngleCos = Math.Cos(Math.Clamp(m_fSeekerAngle, 0.0, 180.0) * Math.DEG2RAD);
+				if (dotProd < seekerAngleCos || !losToProjectile)
 					targetData.targetPosition = vector.Zero;
 				else
 					targetData.targetPosition = aimPos + aimDir * (m_fDistanceFromLaunch + 10.0);

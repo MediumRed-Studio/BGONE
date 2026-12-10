@@ -35,7 +35,7 @@ class BGONE_SeekerType_PLOS : BGONE_SeekerType_Base
 		{
 			BGONE_AttackProfile_Base activeProfile = missileComponent.GetActiveAttackProfile();
 			if (activeProfile)
-				m_bIsFlyover = activeProfile.Type() == BGONE_AttackProfile_PLOS_FLYOVER;
+				m_bIsFlyover = activeProfile.Type().IsInherited(BGONE_AttackProfile_PLOS_FLYOVER);
 		}
 
 		m_iArmingDistanceIndex = targetData.armingDistancesIndex;
@@ -119,8 +119,17 @@ class BGONE_SeekerType_PLOS : BGONE_SeekerType_Base
 		IEntity cur = ent;
 		while (cur)
 		{
-			if (BaseVehicle.Cast(cur))
+			BaseVehicle vehicle = BaseVehicle.Cast(cur);
+			if (vehicle)
+			{
+				// Wrecks are not worth fusing on: a destroyed hull would otherwise eat the proximity
+				// trigger meant for the live vehicle that just drove past it.
+				DamageManagerComponent damageMgr = DamageManagerComponent.Cast(cur.FindComponent(DamageManagerComponent));
+				if (damageMgr && damageMgr.GetState() == EDamageState.DESTROYED)
+					return false;
+
 				return true;
+			}
 
 			cur = cur.GetParent();
 		}

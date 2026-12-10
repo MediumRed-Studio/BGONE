@@ -81,6 +81,13 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 	protected float m_fSaclosFixNextUpdateTime = 0;
 	protected float m_fSaclosFixUpdateInterval = 50;
 
+	// Detonation pose latched the moment the decision is made, then re-applied right before the
+	// trigger fires. ExplodeWrapper is deferred one frame via CallLater, and a projectile still
+	// integrating velocity would otherwise explode 3-7 m past the intended impact point.
+	protected vector m_vDetonationPos = vector.Zero;
+	protected bool m_bDetonationDown = false;
+	protected bool m_bHasDetonationPose = false;
+
 	// Enable for debug lines of target pos as missile flies.
 	protected bool m_bDebugEnabled = false;
 	protected ref array<ref Shape> m_aDbgCollisionShapes;
@@ -463,6 +470,8 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 		SetAttackAndFireModes(m_eCurrentTargetData.attackProfileIndex, m_eCurrentTargetData.armingDistancesIndex);
 		m_eSeekerTypeComponent.InitSeeker(m_eOwner, m_eCurrentTargetData);
 		m_eAttackProfileComponents[profileIdx].InitAttackMode(m_eOwner);
+		if (m_eMissileEngineComponent)
+			m_eMissileEngineComponent.InitEngine(m_eOwner);
 
 		m_fFlightTime = 0.0;
 		m_fSyncAccumulator = 0.0;
@@ -547,7 +556,7 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 			m_bSeekerSelfDestructed = true;
 
 		// SACLOS fix
-		bool isSaclosSeeker = (m_eSeekerTypeComponent.Type() == BGONE_SeekerType_SACLOS);
+		bool isSaclosSeeker = (m_eSeekerTypeComponent.Type().IsInherited(BGONE_SeekerType_SACLOS));
 		if (isSaclosSeeker)
 		{
 			BaseWorld world = GetGame().GetWorld();
@@ -780,20 +789,8 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 	}
 
 	//------------------------------------------------------------------------------------------------
+	// Only the server may steer an authoritative SACLOS round; proxies must never re-aim guidance.
 	void UpdateTurretAim(vector aimDir, vector aimPos)
-	{
-		if (Replication.IsServer())
-		{
-			ApplyAimingDirServer(aimDir, aimPos);
-			return;
-		}
-
-		Rpc(RpcDo_UpdateAimingDir, aimDir, aimPos);
-	}
-
-	//------------------------------------------------------------------------------------------------
-	[RplRpc(RplChannel.Unreliable, RplRcver.Server)]
-	protected void RpcDo_UpdateAimingDir(vector aimDir, vector aimPos)
 	{
 		ApplyAimingDirServer(aimDir, aimPos);
 	}
@@ -809,6 +806,26 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 			return;
 
 		seeker.UpdateAimingDirServer(aimDir, aimPos);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Stops the round dead and re-asserts the latched detonation pose. Called immediately when the
+	//! detonation is decided so the following frame cannot integrate the round past the target, and
+	//! again right before the trigger fires.
+	protected void ApplyDetonationPose()
+	{
+		if (!m_eOwner || !m_bHasDetonationPose)
+			return;
+
+		m_eOwner.SetOrigin(m_vDetonationPos);
+		if (m_bDetonationDown)
+		{
+			vector curAngles = m_eOwner.GetYawPitchRoll();
+			m_eOwner.SetYawPitchRoll(Vector(curAngles[0], -90.0, 0.0));
+		}
+
+		SetCurrentVelocity(vector.Zero);
+		SetCurrentAngularVelocity(vector.Zero);
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -829,12 +846,10 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 		if (curVel.LengthSq() > 0.0001)
 			explodePos = explodePos + curVel.Normalized() * 1.5;
 
-		m_eOwner.SetOrigin(explodePos);
-		if (down)
-		{
-			vector curAngles = m_eOwner.GetYawPitchRoll();
-			m_eOwner.SetYawPitchRoll(Vector(curAngles[0], -90.0, 0.0));
-		}
+		m_vDetonationPos = explodePos;
+		m_bDetonationDown = down;
+		m_bHasDetonationPose = true;
+		ApplyDetonationPose();
 
 		m_vLastKnownOrigin = explodePos;
 		UpdateStaticTelemetry();
@@ -869,12 +884,10 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 		m_bGuidanceActive = false;
 		m_iDetonationCount = m_iDetonationCount + 1;
 
-		m_eOwner.SetOrigin(pos);
-		if (down)
-		{
-			vector curAngles = m_eOwner.GetYawPitchRoll();
-			m_eOwner.SetYawPitchRoll(Vector(curAngles[0], -90.0, 0.0));
-		}
+		m_vDetonationPos = pos;
+		m_bDetonationDown = down;
+		m_bHasDetonationPose = true;
+		ApplyDetonationPose();
 
 		m_vLastKnownOrigin = pos;
 		UpdateStaticTelemetry();
@@ -892,6 +905,10 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 
 		if (!m_TriggerComponent || m_TriggerComponent.WasTriggered())
 			return;
+
+		// The 1-frame CallLater lets native movement tick once more; re-assert the impact pose so the
+		// blast lands on the latched point instead of a few metres beyond it.
+		ApplyDetonationPose();
 
 		m_eOwner.Update();
 		m_TriggerComponent.SetLive();
@@ -918,7 +935,7 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 	//------------------------------------------------------------------------------------------------
 	bool IsSaclosGuided()
 	{
-		return m_eSeekerTypeComponent && m_eSeekerTypeComponent.Type() == BGONE_SeekerType_SACLOS;
+		return m_eSeekerTypeComponent && m_eSeekerTypeComponent.Type().IsInherited(BGONE_SeekerType_SACLOS);
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -1062,6 +1079,23 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 			return;
 
 		launcherComp = BGONE_GuidedMissileLauncherComponent.Cast(parent.FindComponent(BGONE_GuidedMissileLauncherComponent));
+		if (!launcherComp)
+		{
+			// Pre-loaded tube rounds can sit under a muzzle / weapon sub-entity, so fall back to the
+			// owning weapon component and search it plus its holder before giving up.
+			BaseWeaponComponent parentWeapon = BaseWeaponComponent.Cast(parent.FindComponent(BaseWeaponComponent));
+			IEntity weaponOwner = null;
+			if (parentWeapon)
+				weaponOwner = parentWeapon.GetOwner();
+
+			if (weaponOwner)
+			{
+				launcherComp = BGONE_GuidedMissileLauncherComponent.Cast(weaponOwner.FindComponent(BGONE_GuidedMissileLauncherComponent));
+				if (!launcherComp && weaponOwner.GetParent())
+					launcherComp = BGONE_GuidedMissileLauncherComponent.Cast(weaponOwner.GetParent().FindComponent(BGONE_GuidedMissileLauncherComponent));
+			}
+		}
+
 		if (!launcherComp)
 			return;
 		if (m_eAttackProfileComponentIndex < 0 || m_eAttackProfileComponentIndex >= m_eAttackProfileComponents.Count() || !m_eAttackProfileComponents[m_eAttackProfileComponentIndex])
