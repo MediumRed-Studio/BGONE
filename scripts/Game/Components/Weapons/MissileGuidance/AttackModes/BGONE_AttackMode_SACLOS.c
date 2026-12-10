@@ -5,7 +5,7 @@ class BGONE_AttackProfile_SACLOS : BGONE_AttackProfile_Base
 	[Attribute("", UIWidgets.Auto, "Where the missile wants to stay in relation to the crosshair", category: "BGONE")]
 	protected vector m_vCrosshairOffset;
 
-	[Attribute("3", UIWidgets.Slider, "Where the missile wants to stay in relation to the crosshair", "0 100 1", category: "BGONE")]
+	[Attribute("3", UIWidgets.Slider, "Distance in metres from the crosshair at which steering correction reaches full strength; offsets nearer the crosshair are corrected proportionally less.", "0 100 1", category: "BGONE")]
 	protected float m_fMaxCorrectableDistance;
 
 	protected MissileMoveComponent m_MoveComponent;

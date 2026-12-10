@@ -435,6 +435,42 @@ class BGONE_GuidedMissileLauncherComponent : ScriptGameComponent
 	}
 
 	//------------------------------------------------------------------------------------------------
+	//! True only when this launcher's own weapon is the one currently aimed down sights, which stops
+	//! a stowed/duplicate launcher in a multi-launcher loadout from hijacking the lock.
+	protected bool IsLauncherAdsActive()
+	{
+		if (m_eTurretController)
+		{
+			bool turretAds = m_eTurretController.IsWeaponADS()
+				|| m_eTurretController.GetCurrentSightsADS()
+				|| (m_WeaponComponent && m_WeaponComponent.IsSightADSActive());
+			if (!turretAds)
+				return false;
+
+			BaseWeaponManagerComponent turretWeaponMgr = m_eTurretController.GetWeaponManager();
+			if (!turretWeaponMgr)
+				return true;
+
+			BaseWeaponComponent turretWeapon = turretWeaponMgr.GetCurrentWeapon();
+			return !turretWeapon || DoesWeaponMatchOwner(turretWeapon);
+		}
+
+		if (!m_eCurrentPlayer)
+			return false;
+
+		BaseWeaponManagerComponent weaponMgr = m_eCurrentPlayer.GetWeaponManager();
+		if (!weaponMgr)
+			return false;
+
+		BaseWeaponComponent weaponComp = weaponMgr.GetCurrentWeapon();
+		if (!DoesWeaponMatchOwner(weaponComp))
+			return false;
+
+		CharacterControllerComponent charCtrl = m_eCurrentPlayer.GetCharacterController();
+		return weaponComp.IsSightADSActive() || (charCtrl && charCtrl.IsWeaponADS());
+	}
+
+	//------------------------------------------------------------------------------------------------
 	override void EOnFrame(IEntity owner, float timeSlice)
 	{
 		if (!m_eOwner)
@@ -445,59 +481,23 @@ class BGONE_GuidedMissileLauncherComponent : ScriptGameComponent
 
 		if (!IsLocallyOwned() || !IsLocalPlayerControlled() || !m_eCurrentPlayer || !m_eLockTypeComponent)
 		{
-			m_fAdsDropTimer = 0.0;
 			if (locking)
-			{
-				locking = false;
-				if (m_eLockTypeComponent)
-					m_eLockTypeComponent.StopLock();
-			}
+				StopLockInternal();
+			else
+				m_fAdsDropTimer = 0.0;
+
 			return;
 		}
 
-		bool isLauncherAds = false;
-		if (m_eTurretController)
-		{
-			bool turretAds = m_eTurretController.IsWeaponADS()
-				|| m_eTurretController.GetCurrentSightsADS()
-				|| (m_WeaponComponent && m_WeaponComponent.IsSightADSActive());
-			if (turretAds)
-			{
-				BaseWeaponManagerComponent turretWeaponMgr = m_eTurretController.GetWeaponManager();
-				if (!turretWeaponMgr)
-				{
-					isLauncherAds = true;
-				}
-				else
-				{
-					BaseWeaponComponent turretWeapon = turretWeaponMgr.GetCurrentWeapon();
-					if (!turretWeapon || DoesWeaponMatchOwner(turretWeapon))
-						isLauncherAds = true;
-				}
-			}
-		}
-		else
-		{
-			BaseWeaponManagerComponent weaponMgr = m_eCurrentPlayer.GetWeaponManager();
-			if (weaponMgr)
-			{
-				BaseWeaponComponent weaponComp = weaponMgr.GetCurrentWeapon();
-				if (DoesWeaponMatchOwner(weaponComp))
-				{
-					CharacterControllerComponent charCtrl = m_eCurrentPlayer.GetCharacterController();
-					isLauncherAds = weaponComp.IsSightADSActive() || (charCtrl && charCtrl.IsWeaponADS());
-				}
-			}
-		}
+		bool isLauncherAds = IsLauncherAdsActive();
 
 		if (!m_eventHandler)
 		{
-			m_fAdsDropTimer = 0.0;
 			if (locking)
-			{
-				locking = false;
-				m_eLockTypeComponent.StopLock();
-			}
+				StopLockInternal();
+			else
+				m_fAdsDropTimer = 0.0;
+
 			return;
 		}
 
@@ -509,11 +509,7 @@ class BGONE_GuidedMissileLauncherComponent : ScriptGameComponent
 				// while stopping cleanly on real ADS exit. Dismount/unequip still clears immediately.
 				m_fAdsDropTimer = m_fAdsDropTimer + timeSlice;
 				if (m_fAdsDropTimer >= ADS_DROP_GRACE_SEC)
-				{
-					locking = false;
-					m_fAdsDropTimer = 0.0;
-					m_eLockTypeComponent.StopLock();
-				}
+					StopLockInternal();
 			}
 			else
 			{
@@ -546,6 +542,15 @@ class BGONE_GuidedMissileLauncherComponent : ScriptGameComponent
 			return;
 
 		m_fAdsDropTimer = 0.0;
+
+		// The input context is shared by every launcher the character carries; only the launcher that
+		// is currently the equipped weapon in ADS may begin a lock.
+		if (active && !IsLauncherAdsActive())
+		{
+			StopLockInternal();
+			return;
+		}
+
 		locking = active;
 		if (locking)
 			m_eLockTypeComponent.StartLock();
@@ -574,7 +579,9 @@ class BGONE_GuidedMissileLauncherComponent : ScriptGameComponent
 	//------------------------------------------------------------------------------------------------
 	protected void LockLost()
 	{
-		if (!m_eLockTypeComponent || !IsLocalPlayerControlled())
+		// No local-player gate: death, respawn and control loss all still need the lock-on loop
+		// terminated, otherwise the audio keeps running with no owner to stop it.
+		if (!m_eLockTypeComponent)
 			return;
 
 		m_eLockTypeComponent.TerminateLockOnAudio();
@@ -721,10 +728,31 @@ class BGONE_GuidedMissileLauncherComponent : ScriptGameComponent
 	}
 
 	//------------------------------------------------------------------------------------------------
+	//! A round that was consumed, deleted or already detonated must never be re-used as the target of
+	//! the next RpcAsk_SendTargetData handshake.
+	protected bool HasUsableLastMissile()
+	{
+		if (!m_eLastMissile)
+			return false;
+
+		IEntity missileOwner = m_eLastMissile.GetOwner();
+		if (!missileOwner || missileOwner.IsDeleted())
+			return false;
+
+		return !m_eLastMissile.IsDetonated();
+	}
+
+	//------------------------------------------------------------------------------------------------
 	protected void CompleteServerLaunch(BGONE_TargetData targetData)
 	{
-		if (!Replication.IsServer() || !targetData || !m_eLastMissile)
+		if (!Replication.IsServer() || !targetData)
 			return;
+
+		if (!HasUsableLastMissile())
+		{
+			m_eLastMissile = null;
+			return;
+		}
 
 		// Track all active SACLOS missiles so multiple in-flight missiles receive aim updates.
 		PruneActiveSaclosMissiles();
@@ -807,8 +835,11 @@ class BGONE_GuidedMissileLauncherComponent : ScriptGameComponent
 		if (!Replication.IsServer() || !targetData)
 			return;
 
-		if (!m_eLastMissile)
+		if (!HasUsableLastMissile())
 		{
+			// Previous round is absent, deleted, or already detonated: treat this handshake as
+			// belonging to the next shot so OnLaunch() picks it up when the server spawns the round.
+			m_eLastMissile = null;
 			m_eLastTargetData = targetData;
 			return;
 		}
@@ -964,9 +995,11 @@ class BGONE_GuidedMissileLauncherComponent : ScriptGameComponent
 	void RefreshMissileCapabilities()
 	{
 		ResourceName ammoTemplate = ResolveLoadedAmmoTemplate();
-		if (ammoTemplate.IsEmpty() || ammoTemplate == m_sLastInspectedAmmoTemplate)
+		if (ammoTemplate == m_sLastInspectedAmmoTemplate)
 			return;
 
+		// An empty result (nothing loaded) still has to run discovery so the previous template's
+		// capabilities are cleared instead of driving the HUD.
 		m_sLastInspectedAmmoTemplate = ammoTemplate;
 		DiscoverMissileCapabilitiesFromTemplate(ammoTemplate);
 	}
@@ -974,6 +1007,12 @@ class BGONE_GuidedMissileLauncherComponent : ScriptGameComponent
 	//------------------------------------------------------------------------------------------------
 	protected void DiscoverMissileCapabilitiesFromTemplate(ResourceName ammoTemplate)
 	{
+		// Never let capabilities from the previous ammo template survive: an empty/unresolvable
+		// template, or one without a guided missile component, must disable attack modes rather than
+		// leave the HUD cycling profiles the loaded round cannot use.
+		SetAvailableAttackProfiles(null);
+		SetAvailableArmingDistances(null);
+
 		if (ammoTemplate.IsEmpty())
 			return;
 

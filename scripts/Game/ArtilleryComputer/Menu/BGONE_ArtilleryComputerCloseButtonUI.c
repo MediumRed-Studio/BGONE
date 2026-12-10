@@ -26,30 +26,45 @@ class BGONE_ArtilleryComputerCloseButtonUI : SCR_MapUIBaseComponent
 	}
 
 	//------------------------------------------------------------------------------------------------
-	override void Init()
+	//! Registers (once) and re-arms the cancel button. The map component instance survives between
+	//! map opens, and the tool menu rebuilds its buttons on every open, so the click binding must be
+	//! restored each time instead of only from Init().
+	protected void RegisterToolMenuEntry()
 	{
 		if (!m_MapEntity)
 			return;
 
-		UnbindToolMenuEntry();
-
 		SCR_MapToolMenuUI toolMenu = SCR_MapToolMenuUI.Cast(m_MapEntity.GetMapUIComponent(SCR_MapToolMenuUI));
-		if (toolMenu)
-		{
+		if (!toolMenu)
+			return;
+
+		if (!m_ToolMenuEntry)
 			m_ToolMenuEntry = toolMenu.RegisterToolMenuEntry(SCR_MapToolMenuUI.s_sToolMenuIcons, "cancel", 2);
-			if (m_ToolMenuEntry)
-			{
-				m_ToolMenuEntry.m_OnClick.Insert(CloseMap);
-				m_ToolMenuEntry.SetEnabled(true);
-			}
+
+		if (!m_ToolMenuEntry)
+			return;
+
+		// Remove-then-insert keeps this idempotent without duplicating the handler.
+		if (m_ToolMenuEntry.m_OnClick)
+		{
+			m_ToolMenuEntry.m_OnClick.Remove(CloseMap);
+			m_ToolMenuEntry.m_OnClick.Insert(CloseMap);
 		}
+
+		m_ToolMenuEntry.SetEnabled(true);
 	}
 
 	//------------------------------------------------------------------------------------------------
-	override void OnMapClose(MapConfiguration config)
+	override void Init()
 	{
-		UnbindToolMenuEntry();
-		super.OnMapClose(config);
+		RegisterToolMenuEntry();
+	}
+
+	//------------------------------------------------------------------------------------------------
+	override void OnMapOpen(MapConfiguration config)
+	{
+		super.OnMapOpen(config);
+		RegisterToolMenuEntry();
 	}
 
 	//------------------------------------------------------------------------------------------------

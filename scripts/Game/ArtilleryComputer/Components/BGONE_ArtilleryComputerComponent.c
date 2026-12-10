@@ -325,8 +325,16 @@ class BGONE_ArtilleryComputerComponent : ScriptComponent
 		if (GetGame())
 		{
 			MenuManager menuMgr = GetGame().GetMenuManager();
-			if (menuMgr)
-				menuMgr.OpenMenu(ChimeraMenuPreset.MB_ArtilleryComputer);
+			if (!menuMgr || !menuMgr.OpenMenu(ChimeraMenuPreset.MB_ArtilleryComputer))
+			{
+				// Without the menu the map listeners can never be released by OnMapClose, and they
+				// would keep driving turret aim from the regular tactical map.
+				UnbindMapListeners();
+			}
+		}
+		else
+		{
+			UnbindMapListeners();
 		}
 	}
 

@@ -90,6 +90,22 @@ class BGONE_LockType_PLOS : BGONE_LockType_Base
 	//------------------------------------------------------------------------------------------------
 	override BGONE_TargetData GetCurrentTargetData()
 	{
+		if (!m_cTargetDataPLOS)
+		{
+			// Firing without a completed lock sequence must still hand the missile a valid target data
+			// block, otherwise onLaunched() never runs and the round flies with no FlyOver/proximity
+			// fuse and no server handshake. Seed it with the launcher's current aim so the shot goes
+			// where the player is pointing.
+			m_cTargetDataPLOS = new BGONE_TargetData();
+
+			vector launchDir = vector.Zero;
+			array<vector> dirAndPos = GetAimDirAndPosOfLauncher(m_eLauncher);
+			if (dirAndPos && !dirAndPos.IsEmpty())
+				launchDir = dirAndPos[0];
+
+			m_cTargetDataPLOS.launchDir = launchDir;
+		}
+
 		return m_cTargetDataPLOS;
 	}
 
