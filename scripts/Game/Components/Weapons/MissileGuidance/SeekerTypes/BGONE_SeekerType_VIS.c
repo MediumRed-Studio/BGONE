@@ -218,8 +218,8 @@ class BGONE_SeekerType_VIS : BGONE_SeekerType_Base
 		m_TraceParam.Start = from;
 		m_TraceParam.End = to;
 		m_TraceParam.LayerMask = EPhysicsLayerDefs.Projectile;
-		// WORLD + ENTS only: ANY_CONTACT also reports vegetation/prop "contacts" that never occlude a
-		// warhead, which made the seeker treat a clear line of sight as blocked.
+		// WORLD + ENTS without ANY_CONTACT so TraceMove returns the nearest hit; ANY_CONTACT can
+		// stop early on a target child sub-entity behind an intervening wall/hill and report clear LOS.
 		m_TraceParam.Flags = TraceFlags.WORLD | TraceFlags.ENTS;
 		m_TraceParam.Exclude = null;
 		m_TraceParam.ExcludeArray = m_aTraceExclude;

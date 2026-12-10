@@ -1081,19 +1081,14 @@ class BGONE_GuidedMissileComponent : ScriptComponent
 		launcherComp = BGONE_GuidedMissileLauncherComponent.Cast(parent.FindComponent(BGONE_GuidedMissileLauncherComponent));
 		if (!launcherComp)
 		{
-			// Pre-loaded tube rounds can sit under a muzzle / weapon sub-entity, so fall back to the
-			// owning weapon component and search it plus its holder before giving up.
+			// BGONE launchers nest BGONE_GuidedMissileLauncherComponent inside BaseWeaponComponent;
+			// check the weapon sub-component first, then the weapon/parent holder.
 			BaseWeaponComponent parentWeapon = BaseWeaponComponent.Cast(parent.FindComponent(BaseWeaponComponent));
-			IEntity weaponOwner = null;
 			if (parentWeapon)
-				weaponOwner = parentWeapon.GetOwner();
+				launcherComp = BGONE_GuidedMissileLauncherComponent.Cast(parentWeapon.FindComponent(BGONE_GuidedMissileLauncherComponent));
 
-			if (weaponOwner)
-			{
-				launcherComp = BGONE_GuidedMissileLauncherComponent.Cast(weaponOwner.FindComponent(BGONE_GuidedMissileLauncherComponent));
-				if (!launcherComp && weaponOwner.GetParent())
-					launcherComp = BGONE_GuidedMissileLauncherComponent.Cast(weaponOwner.GetParent().FindComponent(BGONE_GuidedMissileLauncherComponent));
-			}
+			if (!launcherComp && parent.GetParent())
+				launcherComp = BGONE_GuidedMissileLauncherComponent.Cast(parent.GetParent().FindComponent(BGONE_GuidedMissileLauncherComponent));
 		}
 
 		if (!launcherComp)

@@ -835,17 +835,12 @@ class BGONE_GuidedMissileLauncherComponent : ScriptGameComponent
 		if (!Replication.IsServer() || !targetData)
 			return;
 
-		if (!m_eLastMissile)
-		{
-			m_eLastTargetData = targetData;
-			return;
-		}
-
-		// Drop a stale round so a late handshake from an unguided/expired shot cannot arm the next one.
 		if (!HasUsableLastMissile())
 		{
+			// Previous round is absent, deleted, or already detonated: treat this handshake as
+			// belonging to the next shot so OnLaunch() picks it up when the server spawns the round.
 			m_eLastMissile = null;
-			m_eLastTargetData = null;
+			m_eLastTargetData = targetData;
 			return;
 		}
 
