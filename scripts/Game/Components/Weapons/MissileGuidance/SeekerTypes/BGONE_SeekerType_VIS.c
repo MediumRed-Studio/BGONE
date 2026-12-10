@@ -5,7 +5,7 @@ class BGONE_SeekerType_VIS : BGONE_SeekerType_Base
 	[Attribute("5.6", UIWidgets.Slider, "How Many Seconds Until The Missile Self Destructs.","0 30 0.1", category: "BGONE")]
 	protected float m_fTimeToLive;
 
-	[Attribute("30", UIWidgets.Slider, "Field Of View For The Seeker In Degrees.","0 360 1", category: "BGONE")]
+	[Attribute("30", UIWidgets.Slider, "Seeker half-angle field of view in degrees (0-180). Targets outside this half-angle of the nose are lost.","0 180 1", category: "BGONE")]
 	protected float m_fSeekerFieldOfView;
 
 	[Attribute("2", UIWidgets.Slider, "How Many Seconds After Target Is Lost Until The Missile Self Destructs.","0 100 0.1", category: "BGONE")]
@@ -218,7 +218,9 @@ class BGONE_SeekerType_VIS : BGONE_SeekerType_Base
 		m_TraceParam.Start = from;
 		m_TraceParam.End = to;
 		m_TraceParam.LayerMask = EPhysicsLayerDefs.Projectile;
-		m_TraceParam.Flags = TraceFlags.ANY_CONTACT | TraceFlags.WORLD | TraceFlags.ENTS;
+		// WORLD + ENTS without ANY_CONTACT so TraceMove returns the nearest hit; ANY_CONTACT can
+		// stop early on a target child sub-entity behind an intervening wall/hill and report clear LOS.
+		m_TraceParam.Flags = TraceFlags.WORLD | TraceFlags.ENTS;
 		m_TraceParam.Exclude = null;
 		m_TraceParam.ExcludeArray = m_aTraceExclude;
 		m_TraceParam.TraceEnt = null;
@@ -247,8 +249,12 @@ class BGONE_SeekerType_VIS : BGONE_SeekerType_Base
 		vector toTargetNorm = toTarget.Normalized();
 		float dot3D = Math.Clamp(vector.Dot(seekerDirNorm, toTargetNorm), -1.0, 1.0);
 
+		// m_fSeekerFieldOfView is a half-angle; clamp it before Math.Cos so bad data (> 180, or
+		// negative) cannot invert the seeker cone into "sees everything behind me".
+		float halfAngleCos = Math.Cos(Math.Clamp(m_fSeekerFieldOfView, 0.0, 180.0) * Math.DEG2RAD);
+
 		if (!allowLoft)
-			return dot3D > Math.Cos(m_fSeekerFieldOfView * Math.DEG2RAD);
+			return dot3D > halfAngleCos;
 
 		// During TOP-attack climb/coast, allow steep pitch loft up to 85 deg while still enforcing
 		// horizontal azimuth within m_fSeekerFieldOfView.
@@ -261,7 +267,7 @@ class BGONE_SeekerType_VIS : BGONE_SeekerType_Base
 			return true;
 
 		float dotFlat = Math.Clamp(vector.Dot(seekerFlat.Normalized(), targetFlat.Normalized()), -1.0, 1.0);
-		return dotFlat > Math.Cos(m_fSeekerFieldOfView * Math.DEG2RAD);
+		return dotFlat > halfAngleCos;
 	}
 
 	//------------------------------------------------------------------------------------------------

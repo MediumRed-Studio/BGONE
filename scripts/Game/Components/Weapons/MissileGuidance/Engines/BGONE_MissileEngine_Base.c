@@ -20,6 +20,19 @@ class BGONE_MissileEngine_Base
 
 	protected Projectile m_CachedProjectile;
 	protected MissileMoveComponent m_CachedMoveComp;
+	// Speed the burn actually starts from, latched on the first burn-phase frame. A missile launched
+	// faster than m_fInitialSpeed (tube rounds at 150 m/s) must ramp up from its real speed instead
+	// of slamming down to the configured initial speed.
+	protected float m_fBurnStartSpeed = -1.0;
+
+	//------------------------------------------------------------------------------------------------
+	//! Reset per-launch engine state so a reused engine instance cannot inherit a previous burn start.
+	void InitEngine(Projectile inProjectile)
+	{
+		m_fBurnStartSpeed = -1.0;
+		m_CachedProjectile = inProjectile;
+		m_CachedMoveComp = null;
+	}
 
 	//------------------------------------------------------------------------------------------------
 	float GetTimeToLive()
@@ -117,18 +130,29 @@ class BGONE_MissileEngine_Base
 			return m_fInitialSpeed;
 		}
 
+		// Latch the real launch speed once, on the first burn-frame, so the ramp starts from where the
+		// round actually is instead of snapping to the authored initial speed.
+		float burnStartSpeed = m_fBurnStartSpeed;
+		if (burnStartSpeed < 0.0)
+		{
+			burnStartSpeed = Math.Max(m_fInitialSpeed, inCurrentSpeed);
+			m_fBurnStartSpeed = burnStartSpeed;
+		}
+
+		float burnEndSpeed = Math.Max(m_fMaximumSpeed, burnStartSpeed);
+
 		if (inFlightTime < burnEnd)
 		{
 			float burnProgress = 1.0;
 			if (m_fBurnTime > 0.0001)
 				burnProgress = Math.Clamp((inFlightTime - m_fThrustDelay) / m_fBurnTime, 0.0, 1.0);
 
-			return Math.Lerp(m_fInitialSpeed, m_fMaximumSpeed, burnProgress);
+			return Math.Lerp(burnStartSpeed, burnEndSpeed, burnProgress);
 		}
 
 		float coastDuration = Math.Max(m_fTimeToLive - burnEnd, 0.1);
 		float coastProgress = Math.Clamp((inFlightTime - burnEnd) / coastDuration, 0.0, 1.0);
-		return Math.Lerp(m_fMaximumSpeed, m_fInitialSpeed, coastProgress);
+		return Math.Lerp(burnEndSpeed, burnStartSpeed, coastProgress);
 	}
 
 	//------------------------------------------------------------------------------------------------
