@@ -17,6 +17,20 @@ class BGONE_LockType_VIS : BGONE_LockType_Base
 	[Attribute(defvalue: "{BF22E0769628374D}UI/layouts/BGONE_VIS_SeekBox.layout", category: "BGONE")]
 	protected ResourceName m_sLockOnLayout;
 
+	// Idle search box, symmetric with the fallback scan grid in ScanForTarget (+-4 deg yaw, +-2 deg pitch).
+	protected static const float SEARCH_HALF_YAW_DEG = 4.0;
+	protected static const float SEARCH_HALF_PITCH_DEG = 2.0;
+	// Padding drawn around the projected hull box, in reference-resolution pixels.
+	protected static const float BOX_PADDING_PX = 8.0;
+	// Smallest box we ever draw, so a distant target still reads as a targetable box.
+	protected static const float MIN_BOX_SIZE_PX = 48.0;
+	// Extra box around the target used as the acquire start when the search box cannot be projected.
+	protected static const float ACQUIRE_START_PADDING_PX = 120.0;
+	// Corner bracket size as a fraction of the shortest box side, clamped to a readable range.
+	protected static const float CORNER_SIZE_RATIO = 0.35;
+	protected static const float MIN_CORNER_SIZE_PX = 16.0;
+	protected static const float MAX_CORNER_SIZE_PX = 48.0;
+
 	protected ref BGONE_TargetData m_cTargetDataVIS;
 
 	protected float m_fNextScanTime = 0;
@@ -457,21 +471,24 @@ class BGONE_LockType_VIS : BGONE_LockType_Base
 			return;
 
 		vector margins = vector.Zero;
-		vector offsets = vector.Zero;
-		if (lockingTarget)
-			offsets = lockingTarget.CoordToLocal(GetAimPoint(lockingTarget));
 
+		// GetBounds already returns the hull box in the target's local space, so no extra
+		// aim-point offset may be added on top of it or the box drifts off the vehicle.
 		vector boundsMin = vector.Zero;
 		vector boundsMax = vector.Zero;
 		bool hasTargetBounds = false;
 		if (lockingTarget)
-			hasTargetBounds = WorldToScreenBounds(boundsMin, boundsMax, displayWorkspace, launcherWorld, margins, offsets);
+			hasTargetBounds = WorldToScreenBounds(boundsMin, boundsMax, displayWorkspace, launcherWorld, margins);
 
 		// Compute search-box corner positions in reference resolution (ProjWorldToScreen already returns reference space).
 		array<vector> dirAndPos = GetAimDirAndPosOfLauncher(m_eLauncher);
 		bool hasConstraints = false;
 		vector tlScreen = vector.Zero;
 		vector brScreen = vector.Zero;
+		float searchLeft = 0.0;
+		float searchTop = 0.0;
+		float searchRight = 0.0;
+		float searchBottom = 0.0;
 		if (dirAndPos && dirAndPos.Count() >= 2 && dirAndPos[0].LengthSq() > 0.0001)
 		{
 			vector currentDir = dirAndPos[0].Normalized();
@@ -479,8 +496,8 @@ class BGONE_LockType_VIS : BGONE_LockType_Base
 			vector baseAngles = currentDir.VectorToAngles();
 			float basePitch = Math.MapAngle(baseAngles[1]);
 
-			vector tlAngles = Vector(baseAngles[0] - 4.5, Math.Clamp(basePitch + 2.0, -89.0, 89.0), 0.0);
-			vector brAngles = Vector(baseAngles[0] + 4.0, Math.Clamp(basePitch - 2.0, -89.0, 89.0), 0.0);
+			vector tlAngles = Vector(baseAngles[0] - SEARCH_HALF_YAW_DEG, Math.Clamp(basePitch + SEARCH_HALF_PITCH_DEG, -89.0, 89.0), 0.0);
+			vector brAngles = Vector(baseAngles[0] + SEARCH_HALF_YAW_DEG, Math.Clamp(basePitch - SEARCH_HALF_PITCH_DEG, -89.0, 89.0), 0.0);
 
 			vector tlPos = aimFrom + tlAngles.AnglesToVector() * (float)m_iMaxLockOnRange;
 			vector brPos = aimFrom + brAngles.AnglesToVector() * (float)m_iMaxLockOnRange;
@@ -488,29 +505,80 @@ class BGONE_LockType_VIS : BGONE_LockType_Base
 			tlScreen = displayWorkspace.ProjWorldToScreen(tlPos, launcherWorld);
 			brScreen = displayWorkspace.ProjWorldToScreen(brPos, launcherWorld);
 			hasConstraints = (tlScreen[2] > 0.0 && brScreen[2] > 0.0);
+
+			if (hasConstraints)
+			{
+				// Normalize the corners so the box can never invert on a distant or pitched target.
+				searchLeft = Math.Min(tlScreen[0], brScreen[0]);
+				searchRight = Math.Max(tlScreen[0], brScreen[0]);
+				searchTop = Math.Min(tlScreen[1], brScreen[1]);
+				searchBottom = Math.Max(tlScreen[1], brScreen[1]);
+			}
 		}
 
-		float lerp = Math.Min(m_eLockingData.lockingProgress / 80.0, 1.0);
-		bool showGates = false;
-		float minX = 0.0;
-		float minY = 0.0;
-		float maxX = 0.0;
-		float maxY = 0.0;
-
-		if (lerp > 0.0 && hasTargetBounds)
+		// Padded target box, never smaller than MIN_BOX_SIZE_PX and centred on the projection.
+		float targetLeft = 0.0;
+		float targetTop = 0.0;
+		float targetRight = 0.0;
+		float targetBottom = 0.0;
+		if (hasTargetBounds)
 		{
-			minX = Math.Lerp(boundsMin[0] - 500.0, boundsMin[0], lerp);
-			minY = Math.Lerp(boundsMin[1] - 500.0, boundsMin[1], lerp);
-			maxX = Math.Lerp(boundsMax[0] + 500.0, boundsMax[0], lerp);
-			maxY = Math.Lerp(boundsMax[1] + 500.0, boundsMax[1], lerp);
+			targetLeft = boundsMin[0] - BOX_PADDING_PX;
+			targetTop = boundsMin[1] - BOX_PADDING_PX;
+			targetRight = boundsMax[0] + BOX_PADDING_PX;
+			targetBottom = boundsMax[1] + BOX_PADDING_PX;
+
+			float targetCenterX = (targetLeft + targetRight) * 0.5;
+			float targetCenterY = (targetTop + targetBottom) * 0.5;
+			if (targetRight - targetLeft < MIN_BOX_SIZE_PX)
+			{
+				targetLeft = targetCenterX - MIN_BOX_SIZE_PX * 0.5;
+				targetRight = targetCenterX + MIN_BOX_SIZE_PX * 0.5;
+			}
+
+			if (targetBottom - targetTop < MIN_BOX_SIZE_PX)
+			{
+				targetTop = targetCenterY - MIN_BOX_SIZE_PX * 0.5;
+				targetBottom = targetCenterY + MIN_BOX_SIZE_PX * 0.5;
+			}
+		}
+
+		float lerp = Math.Clamp(m_eLockingData.lockingProgress / 80.0, 0.0, 1.0);
+		bool showGates = false;
+		float boxLeft = 0.0;
+		float boxTop = 0.0;
+		float boxRight = 0.0;
+		float boxBottom = 0.0;
+
+		if (hasTargetBounds)
+		{
+			// Grow out of the live search box (or a generous box around the target when the
+			// aim direction cannot be projected) and close onto the hull as the lock builds.
+			float fromLeft = targetLeft - ACQUIRE_START_PADDING_PX;
+			float fromTop = targetTop - ACQUIRE_START_PADDING_PX;
+			float fromRight = targetRight + ACQUIRE_START_PADDING_PX;
+			float fromBottom = targetBottom + ACQUIRE_START_PADDING_PX;
+			if (hasConstraints)
+			{
+				fromLeft = searchLeft;
+				fromTop = searchTop;
+				fromRight = searchRight;
+				fromBottom = searchBottom;
+			}
+
+			boxLeft = Math.Lerp(fromLeft, targetLeft, lerp);
+			boxTop = Math.Lerp(fromTop, targetTop, lerp);
+			boxRight = Math.Lerp(fromRight, targetRight, lerp);
+			boxBottom = Math.Lerp(fromBottom, targetBottom, lerp);
 			showGates = true;
 		}
 		else if (hasConstraints)
 		{
-			minX = tlScreen[0];
-			minY = tlScreen[1];
-			maxX = brScreen[0];
-			maxY = brScreen[1];
+			// Idle scanner: the box is the seeker's search area.
+			boxLeft = searchLeft;
+			boxTop = searchTop;
+			boxRight = searchRight;
+			boxBottom = searchBottom;
 			showGates = true;
 		}
 
@@ -521,10 +589,74 @@ class BGONE_LockType_VIS : BGONE_LockType_Base
 
 		if (showGates)
 		{
-			FrameSlot.SetPos(gateTL, minX, minY);
-			FrameSlot.SetPos(gateTR, maxX, minY);
-			FrameSlot.SetPos(gateBL, minX, maxY);
-			FrameSlot.SetPos(gateBR, maxX, maxY);
+			// Behind-camera or far off-screen corners can project to absurd coordinates,
+			// so keep every edge inside the reference viewport before drawing anything.
+			float viewWidth = displayWorkspace.DPIUnscale(displayWorkspace.GetWidth());
+			float viewHeight = displayWorkspace.DPIUnscale(displayWorkspace.GetHeight());
+			if (viewWidth <= 1.0)
+				viewWidth = 1920.0;
+			if (viewHeight <= 1.0)
+				viewHeight = 1080.0;
+
+			boxLeft = Math.Clamp(boxLeft, 0.0, viewWidth);
+			boxRight = Math.Clamp(boxRight, 0.0, viewWidth);
+			boxTop = Math.Clamp(boxTop, 0.0, viewHeight);
+			boxBottom = Math.Clamp(boxBottom, 0.0, viewHeight);
+
+			if (boxRight < boxLeft)
+			{
+				float swapX = boxLeft;
+				boxLeft = boxRight;
+				boxRight = swapX;
+			}
+
+			if (boxBottom < boxTop)
+			{
+				float swapY = boxTop;
+				boxTop = boxBottom;
+				boxBottom = swapY;
+			}
+
+			float boxCenterX = (boxLeft + boxRight) * 0.5;
+			float boxCenterY = (boxTop + boxBottom) * 0.5;
+			if (boxRight - boxLeft < MIN_BOX_SIZE_PX)
+			{
+				boxLeft = boxCenterX - MIN_BOX_SIZE_PX * 0.5;
+				boxRight = boxCenterX + MIN_BOX_SIZE_PX * 0.5;
+			}
+
+			if (boxBottom - boxTop < MIN_BOX_SIZE_PX)
+			{
+				boxTop = boxCenterY - MIN_BOX_SIZE_PX * 0.5;
+				boxBottom = boxCenterY + MIN_BOX_SIZE_PX * 0.5;
+			}
+
+			// FrameSlot.SetPos places a widget by its top-left corner, so the right and bottom
+			// gates have to be offset inwards by their own size or they hang outside the box.
+			float cornerSize = Math.Clamp(Math.Min(boxRight - boxLeft, boxBottom - boxTop) * CORNER_SIZE_RATIO, MIN_CORNER_SIZE_PX, MAX_CORNER_SIZE_PX);
+
+			FrameSlot.SetSize(gateTL, cornerSize, cornerSize);
+			FrameSlot.SetSize(gateTR, cornerSize, cornerSize);
+			FrameSlot.SetSize(gateBL, cornerSize, cornerSize);
+			FrameSlot.SetSize(gateBR, cornerSize, cornerSize);
+
+			ImageWidget imageTL = ImageWidget.Cast(gateTL);
+			ImageWidget imageTR = ImageWidget.Cast(gateTR);
+			ImageWidget imageBL = ImageWidget.Cast(gateBL);
+			ImageWidget imageBR = ImageWidget.Cast(gateBR);
+			if (imageTL)
+				imageTL.SetSize(cornerSize, cornerSize);
+			if (imageTR)
+				imageTR.SetSize(cornerSize, cornerSize);
+			if (imageBL)
+				imageBL.SetSize(cornerSize, cornerSize);
+			if (imageBR)
+				imageBR.SetSize(cornerSize, cornerSize);
+
+			FrameSlot.SetPos(gateTL, boxLeft, boxTop);
+			FrameSlot.SetPos(gateTR, boxRight - cornerSize, boxTop);
+			FrameSlot.SetPos(gateBL, boxLeft, boxBottom - cornerSize);
+			FrameSlot.SetPos(gateBR, boxRight - cornerSize, boxBottom - cornerSize);
 		}
 
 		if (m_eLockingData.lockingProgress >= 100.0)
@@ -558,8 +690,7 @@ class BGONE_LockType_VIS : BGONE_LockType_Base
 		out vector boundsMax,
 		WorkspaceWidget displayWorkspace,
 		BaseWorld launcherWorld,
-		vector margins,
-		vector offsets)
+		vector margins)
 	{
 		boundsMin = vector.Zero;
 		boundsMax = vector.Zero;
@@ -567,24 +698,23 @@ class BGONE_LockType_VIS : BGONE_LockType_Base
 		if (!lockingTarget || !displayWorkspace || !launcherWorld)
 			return false;
 
+		// Hull box in local space. No aim-point offset is added: GetBounds is already the
+		// box around the target hull.
 		vector objectBoundsMin;
 		vector objectBoundsMax;
 		lockingTarget.GetBounds(objectBoundsMin, objectBoundsMax);
 
-		float offsetsX = offsets[0];
-		float offsetsY = offsets[1];
-		float offsetsZ = offsets[2];
 		float marginsX = margins[0];
 		float marginsY = margins[1];
 		float marginsZ = margins[2];
 
-		float boundsMinX = Math.Min(objectBoundsMin[0] - marginsX, 0.0) + offsetsX;
-		float boundsMinY = Math.Min(objectBoundsMin[1] - marginsY, 0.0) + offsetsY;
-		float boundsMinZ = Math.Min(objectBoundsMin[2] - marginsZ, 0.0) + offsetsZ;
+		float boundsMinX = Math.Min(objectBoundsMin[0] - marginsX, 0.0);
+		float boundsMinY = Math.Min(objectBoundsMin[1] - marginsY, 0.0);
+		float boundsMinZ = Math.Min(objectBoundsMin[2] - marginsZ, 0.0);
 
-		float boundsMaxX = Math.Max(objectBoundsMax[0] + marginsX, 0.0) + offsetsX;
-		float boundsMaxY = Math.Max(objectBoundsMax[1] + marginsY, 0.0) + offsetsY;
-		float boundsMaxZ = Math.Max(objectBoundsMax[2] + marginsZ, 0.0) + offsetsZ;
+		float boundsMaxX = Math.Max(objectBoundsMax[0] + marginsX, 0.0);
+		float boundsMaxY = Math.Max(objectBoundsMax[1] + marginsY, 0.0);
+		float boundsMaxZ = Math.Max(objectBoundsMax[2] + marginsZ, 0.0);
 
 		vector boundsCorners[8] = {
 			Vector(boundsMinX, boundsMinY, boundsMinZ),
