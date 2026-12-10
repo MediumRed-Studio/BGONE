@@ -16,6 +16,7 @@ class BGONE_BotBeat_MountArtilleryTurret : BGONE_BotBeat
 	protected static const int SERVER_POLL_MS = 250;
 
 	protected bool m_bMountRequested;
+	protected bool m_bActionVerified;
 	protected int m_iLastQueryMs;
 	protected int m_iPendingSeq;
 
@@ -23,8 +24,9 @@ class BGONE_BotBeat_MountArtilleryTurret : BGONE_BotBeat
 	void BGONE_BotBeat_MountArtilleryTurret(string beatName, int timeoutMs)
 	{
 		Setup(beatName, timeoutMs);
-		SetFailSay("Could not mount the artillery vehicle gunner turret compartment.");
+		SetFailSay("Could not mount the artillery vehicle gunner turret compartment, or its artillery computer action is missing/hidden.");
 		m_bMountRequested = false;
+		m_bActionVerified = false;
 		m_iLastQueryMs = -1000;
 		m_iPendingSeq = 0;
 	}
@@ -61,6 +63,46 @@ class BGONE_BotBeat_MountArtilleryTurret : BGONE_BotBeat
 		}
 
 		return null;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! The turret seat is only useful if the vehicle also exposes the artillery computer action,
+	//! so verify the staged prefab's ActionsManagerComponent really registered it and that it is
+	//! shown to a player seated in the gunner turret.
+	protected bool VerifyArtilleryUserAction(BGONE_BotRun run, IEntity veh, ChimeraCharacter ch)
+	{
+		ActionsManagerComponent actionsManager = ActionsManagerComponent.Cast(veh.FindComponent(ActionsManagerComponent));
+		if (!actionsManager)
+		{
+			m_sDetail = "staged artillery vehicle has no ActionsManagerComponent";
+			return false;
+		}
+
+		array<BaseUserAction> actions = {};
+		actionsManager.GetActionsList(actions);
+
+		BGONE_ArtilleryComputerUserAction artilleryAction;
+		foreach (BaseUserAction action : actions)
+		{
+			artilleryAction = BGONE_ArtilleryComputerUserAction.Cast(action);
+			if (artilleryAction)
+				break;
+		}
+
+		if (!artilleryAction)
+		{
+			m_sDetail = "staged artillery vehicle ActionsManagerComponent has no BGONE_ArtilleryComputerUserAction";
+			return false;
+		}
+
+		if (!artilleryAction.CanBeShownScript(ch))
+		{
+			m_sDetail = "BGONE_ArtilleryComputerUserAction is hidden while seated in the gunner turret";
+			return false;
+		}
+
+		run.LogTelemetry("artillery_action_visible name=\"Open Artillery Computer\"");
+		return true;
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -128,6 +170,22 @@ class BGONE_BotBeat_MountArtilleryTurret : BGONE_BotBeat
 		{
 			m_sDetail = "mounted compartment has no TurretControllerComponent/TurretComponent";
 			return EBGONE_BotBeatState.FAIL;
+		}
+
+		// Wait until the mount has settled before judging action visibility: vanilla hides
+		// actions while the character is still getting in or out.
+		if (!m_bActionVerified)
+		{
+			if (compAccess.IsGettingIn() || compAccess.IsGettingOut())
+				return EBGONE_BotBeatState.RUNNING;
+
+			if (!VerifyArtilleryUserAction(run, veh, ch))
+			{
+				m_sDetail = string.Format("BGONE_ArtilleryComputerUserAction check failed: %1", m_sDetail);
+				return EBGONE_BotBeatState.FAIL;
+			}
+
+			m_bActionVerified = true;
 		}
 
 		if (m_iPendingSeq > 0)

@@ -6,6 +6,14 @@ class BGONE_ArtilleryComputerUserAction : SCR_ScriptedUserAction
 	protected BGONE_ArtilleryComputerComponent m_eArtilleryComputer;
 
 	//------------------------------------------------------------------------------------------------
+	void BGONE_ArtilleryComputerUserAction()
+	{
+		// Opening the menu is only meaningful from the gunner turret of the same vehicle.
+		m_eShownInVehicleState = EUserActionInVehicleState.IN_VEHICLE_TURRET;
+		m_bSameVehicleOnly = true;
+	}
+
+	//------------------------------------------------------------------------------------------------
 	override void Init(IEntity pOwnerEntity, GenericComponent pManagerComponent)
 	{
 		super.Init(pOwnerEntity, pManagerComponent);
@@ -34,6 +42,17 @@ class BGONE_ArtilleryComputerUserAction : SCR_ScriptedUserAction
 	}
 
 	//------------------------------------------------------------------------------------------------
+	//! Resolve the map lazily as well: DelayedInit can run before the map entity exists, which
+	//! would otherwise leave the action permanently hidden.
+	protected SCR_MapEntity ResolveMapEntity()
+	{
+		if (!m_MapEntity)
+			m_MapEntity = SCR_MapEntity.GetMapInstance();
+
+		return m_MapEntity;
+	}
+
+	//------------------------------------------------------------------------------------------------
 	override bool CanBeShownScript(IEntity user)
 	{
 		if (!super.CanBeShownScript(user))
@@ -42,7 +61,7 @@ class BGONE_ArtilleryComputerUserAction : SCR_ScriptedUserAction
 		if (m_DamageComponent && m_DamageComponent.GetState() == EDamageState.DESTROYED)
 			return false;
 
-		if (!m_MapEntity || !m_eArtilleryComputer)
+		if (!ResolveMapEntity() || !m_eArtilleryComputer)
 			return false;
 
 		return true;
@@ -55,6 +74,31 @@ class BGONE_ArtilleryComputerUserAction : SCR_ScriptedUserAction
 	}
 
 	//------------------------------------------------------------------------------------------------
+	//! Opening the client menu is local; the map click aim request is synced to the server by RPC.
+	override bool HasLocalEffectOnlyScript()
+	{
+		return true;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	override bool GetActionNameScript(out string outName)
+	{
+		UIInfo info = GetUIInfo();
+		if (info)
+		{
+			string uiName = info.GetName();
+			if (!uiName.IsEmpty())
+			{
+				outName = uiName;
+				return true;
+			}
+		}
+
+		outName = "Open Artillery Computer";
+		return true;
+	}
+
+	//------------------------------------------------------------------------------------------------
 	override void PerformAction(IEntity pOwnerEntity, IEntity pUserEntity)
 	{
 		super.PerformAction(pOwnerEntity, pUserEntity);
@@ -62,9 +106,10 @@ class BGONE_ArtilleryComputerUserAction : SCR_ScriptedUserAction
 		if (SCR_PossessingManagerComponent.GetPlayerIdFromControlledEntity(pUserEntity) != SCR_PlayerController.GetLocalPlayerId())
 			return;
 
-		if (!m_eArtilleryComputer || !m_MapEntity)
+		SCR_MapEntity mapEntity = ResolveMapEntity();
+		if (!m_eArtilleryComputer || !mapEntity)
 			return;
 
-		m_eArtilleryComputer.OpenComputer(m_MapEntity, pUserEntity);
+		m_eArtilleryComputer.OpenComputer(mapEntity, pUserEntity);
 	}
 }

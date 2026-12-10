@@ -21,6 +21,8 @@ class BGONE_RangeTargetSlot
 	vector m_vTravelDir;
 	IEntity m_eTarget;
 	float m_fRespawnAtMs;
+	// World time (ms) when this moving target was first seen flipped, -1 when upright.
+	float m_fFlippedSinceMs = -1.0;
 }
 
 class BGONE_RangeLauncherSlot
@@ -56,6 +58,10 @@ class BGONE_RangeManagerComponent : ScriptComponent
 	static const int INITIAL_TICK_DELAY_MS = 1500;
 	static const float RESPAWN_DELAY_MS = 5000.0;
 	static const float WRECK_DELETE_DELAY_MS = 12000.0;
+	// A moving target knocked onto its roof is cleared out and respawned like a destroyed
+	// hull once it has stayed flipped for this long.
+	static const float FLIPPED_RECOVERY_MS = 5000.0;
+	static const float FLIPPED_UP_DOT = 0.35;
 
 	// Spawning --------------------------------------------------------------------------------
 	static const float TARGET_SPAWN_HEIGHT = 0.15;
@@ -154,6 +160,7 @@ class BGONE_RangeManagerComponent : ScriptComponent
 		slot.m_fTravelDistance = travelDistance;
 		slot.m_vTravelDir = travelDir;
 		slot.m_bMoving = speed > 0.0;
+		slot.m_fFlippedSinceMs = -1.0;
 		m_aTargets.Insert(slot);
 	}
 
@@ -250,7 +257,36 @@ class BGONE_RangeManagerComponent : ScriptComponent
 
 			DamageManagerComponent damage = DamageManagerComponent.Cast(slot.m_eTarget.FindComponent(DamageManagerComponent));
 			if (!damage || damage.GetState() != EDamageState.DESTROYED)
+			{
+				// A moving target that physics flipped onto its roof or side can never drive
+				// itself back over, so clear it out and respawn it like a destroyed hull.
+				if (slot.m_bMoving)
+				{
+					vector targetMat[4];
+					slot.m_eTarget.GetWorldTransform(targetMat);
+
+					if (targetMat[1][1] < FLIPPED_UP_DOT)
+					{
+						if (slot.m_fFlippedSinceMs < 0.0)
+							slot.m_fFlippedSinceMs = nowMs;
+
+						if (nowMs - slot.m_fFlippedSinceMs >= FLIPPED_RECOVERY_MS)
+						{
+							QueueWreck(slot.m_eTarget, nowMs);
+							slot.m_eTarget = null;
+							slot.m_fRespawnAtMs = nowMs + RESPAWN_DELAY_MS;
+							slot.m_fFlippedSinceMs = -1.0;
+							continue;
+						}
+					}
+					else
+					{
+						slot.m_fFlippedSinceMs = -1.0;
+					}
+				}
+
 				continue;
+			}
 
 			QueueWreck(slot.m_eTarget, nowMs);
 			slot.m_eTarget = null;
@@ -262,6 +298,7 @@ class BGONE_RangeManagerComponent : ScriptComponent
 	protected void SpawnTarget(BGONE_RangeTargetSlot slot)
 	{
 		slot.m_eTarget = SpawnRangeEntity(slot.m_sPrefab, slot.m_vSpawnPos, slot.m_fYaw, TARGET_SPAWN_HEIGHT);
+		slot.m_fFlippedSinceMs = -1.0;
 		if (!slot.m_eTarget)
 			return;
 
