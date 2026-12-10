@@ -97,7 +97,9 @@ class BGONE_BotBeat_MountArtilleryTurret : BGONE_BotBeat
 
 		if (!artilleryAction.CanBeShownScript(ch))
 		{
-			m_sDetail = "BGONE_ArtilleryComputerUserAction is hidden while seated in the gunner turret";
+			bool hasMap = (SCR_MapEntity.GetMapInstance() != null);
+			bool inVeh = ch.IsInVehicle();
+			m_sDetail = string.Format("BGONE_ArtilleryComputerUserAction is hidden while seated in the gunner turret (hasMap=%1 inVeh=%2)", hasMap, inVeh);
 			return false;
 		}
 
